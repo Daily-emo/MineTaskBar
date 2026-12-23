@@ -1,0 +1,28 @@
+# Local settings, telemetry and user data
+*.ini
+*.dat
+*.bak
+*.redo
+*.log
+.env
+.env.*
+*.pfx
+*.p12
+*.key
+*.pem
+# Only the pinned upstream driver belongs in this source snapshot.
+*.sys
+!resources/HAWK.sys
+out/
+.build/
+qa/
+backups/
+__pycache__/
+*.pyc
+*.obj
+*.o
+*.pdb
+*.zip
+*.exe
+.vs/
+.vscode/
