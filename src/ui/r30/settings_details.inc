@@ -157,7 +157,7 @@
         C::Grid meta;meta.RowSpacing(5);meta.ColumnSpacing(12);
         fluent::Column(meta,1,X::GridUnitType::Auto);fluent::Column(meta,1,X::GridUnitType::Star);
         constexpr const wchar_t* keys[]={L"软件名称",L"作者",L"版本号"};
-        constexpr const wchar_t* vals[]={L"TaskbarMonitor",L"Farewell",L"1.0.0"};
+        constexpr const wchar_t* vals[]={L"TaskbarMonitor",L"Farewell",L"1.0.1"};
         for(int i=0;i<3;i++){
             fluent::Row(meta);auto left=DetailText(keys[i]),right=DetailText(vals[i]);
             right.IsTextSelectionEnabled(true);fluent::Put(meta,left,0,i);fluent::Put(meta,right,1,i);

@@ -52,6 +52,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR arg,int){
     try{
         Framework framework;W::check_hresult(framework.open());
         W::init_apartment(W::apartment_type::single_threaded);
+        if(route!=Route::isolated)taskbar::startup_cleanup::onLaunch(startup::Image());
         {
             auto d=UI::Dispatching::DispatcherQueueController::CreateOnCurrentThread();
             auto app=W::make<App>();

@@ -2,6 +2,7 @@
 #include "history_calendar.hpp"
 #include "popup_minimum.hpp"
 #include "../login_entry.hpp"
+#include "../startup_cleanup.hpp"
 #include "../launch_mode.hpp"
 #include <shobjidl.h>
 #include <commctrl.h>
@@ -684,7 +685,11 @@ class Desktop {
             const auto image=logon::Image();
             const std::wstring at=qa_?logonTest_.path:std::wstring{logon::Key};
             const bool readable=!qa_||logonTest_.owned;
-            const auto registration=readable?logon::Get(image,at.c_str()):logon::State::failed;
+            auto audit=std::make_shared<startup_cleanup::View>();if(!qa_)*audit=startup_cleanup::read(image);
+            using BootCase=tb::cleanup_shape::StartupCase;
+            const auto registration=qa_?(readable?logon::Get(image,at.c_str()):logon::State::failed):
+               audit->mode==BootCase::off?logon::State::off:audit->mode==BootCase::scheduled?logon::State::scheduled:
+               audit->mode==BootCase::legacyNormal?logon::State::legacy:logon::State::conflict;
             const auto selection=[](logon::State state){
                 return state==logon::State::scheduled?1:state==logon::State::off?0:-1;
             };
@@ -692,21 +697,26 @@ class Desktop {
             note.RegisterPropertyChangedCallback(X::UIElement::VisibilityProperty(),
                 [this,guard](auto&&,auto&&){if(guard.lock())SettingsContentChanged();});
             note.Margin({46,0,14,8});
-            Note(note,L"");
+            Note(note,qa_?L"":startup_cleanup::note(*audit));
             boot.PlaceholderText(registration==logon::State::normal||registration==logon::State::admin||registration==logon::State::legacy?L"旧设置":L"不可用");
+            if(!qa_&&startup_cleanup::recovery(*audit))boot.PlaceholderText(L"旧启动项");
             boot.SelectedIndex(selection(registration));
-            boot.IsEnabled(readable&&registration!=logon::State::failed&&registration!=logon::State::conflict&&registration!=logon::State::other);
+            boot.IsEnabled((!qa_&&startup_cleanup::recovery(*audit))||(readable&&registration!=logon::State::failed&&registration!=logon::State::conflict&&registration!=logon::State::other));
             auto muted=std::make_shared<bool>(false);
-            boot.SelectionChanged([this,guard,muted,note,image,at,selection](auto const& sender,auto&&){
+            boot.SelectionChanged([this,guard,muted,note,image,at,selection,audit](auto const& sender,auto&&){
                 if(!guard.lock()||*muted)return;
                 auto view=sender.template as<C::ComboBox>();
                 const auto index=view.SelectedIndex();
                 if(index<0||index>1)return;
                 const auto desired=index==1?logon::State::scheduled:logon::State::off;
                 std::wstring why;
-                if(logon::Change(desired,image,at.c_str(),why)){Note(note,L"");SettingsContentChanged();return;}
+                const bool fixing=!qa_&&startup_cleanup::recovery(*audit);
+                if((fixing?startup_cleanup::repair(index==1,image,*audit,why):logon::Change(desired,image,at.c_str(),why))){
+                    if(!qa_)*audit=startup_cleanup::read(image);Note(note,L"");SettingsContentChanged();return;}
                 *muted=true;
-                const auto actual=logon::Get(image,at.c_str());view.SelectedIndex(selection(actual));
+                if(qa_)view.SelectedIndex(selection(logon::Get(image,at.c_str())));
+                else{*audit=startup_cleanup::read(image);const auto mode=audit->mode;view.SelectedIndex(mode==BootCase::scheduled?1:mode==BootCase::off?0:-1);
+                    view.IsEnabled(mode!=BootCase::error&&mode!=BootCase::unknown);if(startup_cleanup::recovery(*audit))view.PlaceholderText(L"旧启动项");}
                 *muted=false;
                 if(!why.empty()){Note(note,why);return;}
                 Note(note,index&&logon::Command(image,desired).empty()?L"启动路径过长或含不支持的字符。":L"无法更改 Windows 启动项。");

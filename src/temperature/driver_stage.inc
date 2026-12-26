@@ -50,9 +50,53 @@ struct PortableStage {
         }
         return true;
     }
+    // Open read-only, pin identically to fresh staging, validate before any SCM change.
+    enum class Existing { refused, retirementOnly, trusted };
+    Existing pinExisting() noexcept {
+        reader.h=CreateFileW(image,GENERIC_READ|READ_CONTROL,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
+                             FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+        BY_HANDLE_FILE_INFORMATION info{};
+        if(!reader.good()||!GetFileInformationByHandle(reader.h,&info)||
+           info.nNumberOfLinks!=1||!(info.nFileIndexHigh|info.nFileIndexLow)||
+           info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)||
+           !verifiedBytes(reader.h))return Existing::refused;
+        return protectedDriverHandle(reader.h)?Existing::trusted:Existing::retirementOnly;
+    }
+    bool ownExisting() noexcept {
+        // Hold a stable identity before closing the pin, so cleanup never deletes by path/name.
+        identity.h=ReOpenFile(reader.h,FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,FILE_FLAG_OPEN_REPARSE_POINT);
+        return identity.good();
+    }
+    // Called only AFTER the positively identified service is stopped AND is absent from SCM.
+    bool releaseForReplacement() noexcept {
+        if(!ownExisting())return false;
+        close(reader);
+        const auto end=GetTickCount64()+1800;
+        for(;;){
+            Handle del(ReOpenFile(identity.h,DELETE|FILE_READ_ATTRIBUTES,FILE_SHARE_READ,FILE_FLAG_OPEN_REPARSE_POINT));
+            BY_HANDLE_FILE_INFORMATION info{};
+            if(del.good()&&GetFileInformationByHandle(del.h,&info)&&info.nNumberOfLinks==1&&
+               !(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))&&erase(del.h)){
+                close(del);close(identity);break;
+            }
+            const auto err=GetLastError();close(del);
+            if((err!=ERROR_SHARING_VIOLATION&&err!=ERROR_LOCK_VIOLATION)||GetTickCount64()>=end){retain();SetLastError(err);return false;}
+            Sleep(25);
+        }
+        for(;;){
+            auto attr=GetFileAttributesW(image);
+            if(attr==INVALID_FILE_ATTRIBUTES){auto err=GetLastError();if(err==ERROR_FILE_NOT_FOUND)return true;
+                if(err!=ERROR_ACCESS_DENIED&&err!=ERROR_SHARING_VIOLATION)return false;}
+            if(GetTickCount64()>=end){SetLastError(ERROR_BUSY);return false;}Sleep(25);
+        }
+    }
     int Create() noexcept {
         const auto n=GetModuleFileNameW(nullptr,image,DWORD(std::size(image)));
         if(!taskbar::driver_path::BesideExe(image,n)||!pinParents())return local_directory_failed;
+        return CreateImage();
+    }
+    // Reuse the same already-pinned directory chain; create-new is the only write mode.
+    int CreateImage() noexcept {
         const auto resource=FindResourceW(nullptr,MAKEINTRESOURCEW(207),MAKEINTRESOURCEW(10));
         if(!resource||SizeofResource(nullptr,resource)!=176840)return integrity_or_provisioning_failure;
         const auto loaded=LoadResource(nullptr,resource);

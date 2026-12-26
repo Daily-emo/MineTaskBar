@@ -3,6 +3,7 @@
 #include "driver_path.hpp"
 #include "file_access.hpp"
 #include "stage_result.hpp"
+#include "legacy_session_identity.hpp"
 #include <memory>
 #include <cwchar>
 #include <iterator>
@@ -173,6 +174,19 @@ bool acquireLease() noexcept {
  sessionLease_=h;return true;
 }
 
+// Recognize an existing legacy session only for graceful retirement, never to open its device.
+bool verifiedLegacyClose(const wchar_t* text) noexcept {
+ session_recovery::Mark m{};if(!session_recovery::parse(text,m))return false;
+ BY_HANDLE_FILE_INFORMATION info{};if(!stage_.reader.good()||!GetFileInformationByHandle(stage_.reader.h,&info)||info.nNumberOfLinks!=1||
+    (info.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY))||info.dwVolumeSerialNumber!=m.volume||
+    ((static_cast<std::uint64_t>(info.nFileIndexHigh)<<32)|info.nFileIndexLow)!=m.index)return false;
+ HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,m.pid);
+ if(!process)return GetLastError()==ERROR_INVALID_PARAMETER;
+ FILETIME b{},e{},k{},u{};bool dead=GetProcessTimes(process,&b,&e,&k,&u)&&
+    (((static_cast<std::uint64_t>(b.dwHighDateTime)<<32)|b.dwLowDateTime)!=m.born||WaitForSingleObject(process,0)==WAIT_OBJECT_0);
+ CloseHandle(process);return dead;
+}
+#include "orphan_retirement.inc"
   static constexpr DWORD StateUnknown=0xffffffffu;
   DWORD serviceState() const noexcept {
    SERVICE_STATUS_PROCESS s{};DWORD n=0;
@@ -312,7 +326,11 @@ bool acquireLease() noexcept {
   step_=L"已有测温会话";
   if(!acquireLease()){fail(TempStatus::Unavailable,GetLastError());return false;}
   const int result=stage_.Create();
-  if(result!=hawk_detail::success){
+  bool existing=result==hawk_detail::local_file_exists;
+  using Existing=hawk_detail::PortableStage::Existing;
+   const auto quality=existing?stage_.pinExisting():Existing::refused;
+   if(existing&&quality==Existing::refused){step_=L"Existing driver validation";fail(TempStatus::Unavailable);return false;}
+  if(!existing&&result!=hawk_detail::success){
    step_=result==hawk_detail::local_file_exists?L"已有 HAWK.sys，未覆盖":
          result==hawk_detail::integrity_or_provisioning_failure?L"驱动资源或完整性校验":
          result==hawk_detail::permission_denied?L"驱动文件权限":
@@ -323,10 +341,23 @@ bool acquireLease() noexcept {
   step_=L"驱动签名";
   if(!hawk_detail::signatureValid(stage_.image,stage_.reader.h)){fail(TempStatus::Unavailable);return false;}
   step_=L"打开服务管理器";
+  bool borrowed=false;
+  if(existing){
+     bool wasOurs=false;
+     if(!recoverRegistration(wasOurs,quality==Existing::retirementOnly)){const auto e=GetLastError();step_=L"Previous driver session";fail(TempStatus::Unavailable,e);return false;}
+     if(wasOurs){
+        step_=L"释放旧测温文件";
+        if(!stage_.releaseForReplacement()){const auto e=GetLastError();fail(TempStatus::Unavailable,e);return false;}
+        step_=L"重新释放测温文件";
+        if(stage_.CreateImage()!=hawk_detail::success||!hawk_detail::signatureValid(stage_.image,stage_.reader.h)){fail(TempStatus::Unavailable);return false;}
+      }
+     if(!wasOurs&&quality!=Existing::trusted){step_=L"旧文件不可用于加载";fail(TempStatus::Unavailable);return false;}
+      borrowed=!wasOurs; // service-absent verified file is read-only, not claimed for deletion
+  }
   scm_=OpenSCManagerW(nullptr,nullptr,SC_MANAGER_CONNECT|SC_MANAGER_CREATE_SERVICE);
   if(!scm_){fail(TempStatus::Unavailable,GetLastError());return false;}
   step_=L"创建临时服务";
-  service_=CreateServiceW(scm_,ServiceName,ServiceDisplay,
+  service_=CreateServiceW(scm_,ServiceName,borrowed?BorrowedDisplay:ServiceDisplay,
     SERVICE_START|SERVICE_STOP|SERVICE_QUERY_STATUS|DELETE,
     SERVICE_KERNEL_DRIVER,SERVICE_DEMAND_START,SERVICE_ERROR_NORMAL,
     stage_.image,nullptr,nullptr,nullptr,nullptr,nullptr);

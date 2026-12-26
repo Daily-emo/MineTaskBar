@@ -7,8 +7,8 @@
 #pragma code_page(65001)
 LANGUAGE 0x04, 0x02
 1 VERSIONINFO
- FILEVERSION 1,0,0,0
- PRODUCTVERSION 1,0,0,0
+ FILEVERSION 1,0,1,0
+ PRODUCTVERSION 1,0,1,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -22,10 +22,10 @@ BEGIN
    VALUE "CompanyName", "Farewell"
    VALUE "LegalCopyright", L"© Farewell"
    VALUE "FileDescription", "TaskbarMonitor"
-   VALUE "FileVersion", "1.0.0"
+   VALUE "FileVersion", "1.0.1"
    VALUE "OriginalFilename", "TaskbarMonitor.exe"
    VALUE "ProductName", "TaskbarMonitor"
-   VALUE "ProductVersion", "1.0.0"
+   VALUE "ProductVersion", "1.0.1"
   END
  END
  BLOCK "VarFileInfo"
