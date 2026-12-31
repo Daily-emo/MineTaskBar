@@ -51,6 +51,8 @@ python -B -X utf8 .\build_windows.py --name counters
 python -B -X utf8 .\build_windows.py --name test --live
 ```
 
+可运行 `.\out\Build\logic\update_github.exe --live-slow` 单独验证慢速下载。该诊断明确请求公开发布件，在版本查询成功后等待 5.5 秒，再读取同一版本的清单和 EXE，在内存中核对长度及摘要。日常应用只会为更高版本请求这些文件。
+
 ### WinUI 隔离预览
 
 设置页检查覆盖 550 DIP 初始内容宽度、手动拉宽后自动调高、靠近工作区底边时向上展开、折叠卡片与窗口同步收起、折线图提示和按钮悬停区域。需要记录开合动画时，在启动预览前设置 `$env:MINE_CAPTURE_UPDATE = '1'`，预览会把窗口帧与时间戳写到 `out/Build/preview/`。

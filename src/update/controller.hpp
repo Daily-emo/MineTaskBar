@@ -30,8 +30,11 @@ public:
 #else
 struct ReleaseService {
     using Plan=Pending;
-    Offer query(Job& job) const{return latest(job);}
-    auto fetch(const Offer& offer,Job& job) const{return download(offer,job);}
+    Offer query(Job& job) const{return {latestVersion(job),0,{}};}
+    auto fetch(Offer& offer,Job& job) const{
+        offer=releaseManifest(offer.version,job);
+        return download(offer,job);
+    }
     auto verify(const Offer& offer,const std::vector<std::uint8_t>& bytes) const{return prepare(offer,bytes);}
     void handoff(Plan& plan) const{begin(plan);}
 };
@@ -43,7 +46,7 @@ class Coordinator {
     struct Attempt {
         Job job;
         Signal wake;
-        Offer offer{};
+        Version version{}; // Immutable once Checking ends. The manifest stays on the worker.
         std::atomic<Phase> stage{Phase::Checking};
         explicit Attempt(Tick now,Signal signal):job(now),wake(std::move(signal)){}
         bool advance(Phase from,Phase to){
@@ -51,22 +54,22 @@ class Coordinator {
             if(wake)wake->Notify();
             return true;
         }
-        void budget(Service& service)const{
-            if constexpr(requires{service.now();})github::remaining(job,service.now());
-            else github::remaining(job);
+        void checkTime(Service& service)const{
+            if constexpr(requires{service.now();})github::remainingCheck(job,service.now());
+            else github::remainingCheck(job);
         }
         void run(Service& service){
-            budget(service); // Waiting for a previous cancelled request counts.
-            offer=service.query(job);
-            budget(service);
-            if(offer.version<=current){
+            checkTime(service); // Queue time counts toward the check only.
+            auto offer=service.query(job);
+            checkTime(service);
+            version=offer.version;
+            if(version<=current){
                 advance(Phase::Checking,Phase::Current);
                 return;
             }
             if(!advance(Phase::Checking,Phase::Downloading))return;
-            budget(service);
+            github::requireActive(job);
             auto bytes=service.fetch(offer,job);
-            budget(service);
             if(!advance(Phase::Downloading,Phase::Verifying))return;
             auto plan=service.verify(offer,bytes);
             if(!plan)throw Error{L"未能准备更新文件。"};
@@ -99,9 +102,9 @@ class Coordinator {
             (stage==Phase::Verifying||stage==Phase::Installing)?100:0;
         if(stage==phase_&&pct==percent_)return false;
         if(stage!=phase_){
-            if(stage==Phase::Current)message_=L"GitHub 最新版本 "+versionText(active_->offer.version);
+            if(stage==Phase::Current)message_=L"GitHub 最新版本 "+versionText(active_->version);
             else if(stage==Phase::Downloading||stage==Phase::Verifying)
-                message_=L"版本 "+versionText(active_->offer.version);
+                message_=L"版本 "+versionText(active_->version);
             else if(stage==Phase::Installing)message_=L"校验通过，正在准备重启";
         }
         phase_=stage;percent_=pct;
@@ -158,12 +161,15 @@ public:
         if(!active_)return {};
         const auto stage=active_->stage.load();
         if(ready()||stage!=phase_)return now;
-        if(networking(stage)){
-            const auto end=active_->job.deadline;
+        if(stage==Phase::Checking){
+            const auto end=active_->job.checkDeadline;
             if(now>=end)return now;
-            if(stage==Phase::Downloading&&active_->job.percent.load()!=percent_)return now;
-            if(stage==Phase::Downloading||!wake_||!wake_->Handle())return end-now>100?now+100:end;
+            if((!wake_||!wake_->Handle())&&end-now>100)return now+100;
             return end;
+        }
+        if(stage==Phase::Downloading){
+            if(active_->job.percent.load()!=percent_)return now;
+            return now+100;
         }
         if(!wake_||!wake_->Handle())return now+100;
         return {};
@@ -173,9 +179,9 @@ public:
         if(std::exchange(resumeRefresh_,false))return true;
         if(!active_)return false;
         auto stage=active_->stage.load();
-        while(networking(stage)&&now>=active_->job.deadline){
+        if(stage==Phase::Checking&&now>=active_->job.checkDeadline){
             if(active_->stage.compare_exchange_strong(stage,Phase::Failed)){
-                failed(github::timeoutMessage);
+                failed(github::checkTimeout);
                 return true;
             }
         }

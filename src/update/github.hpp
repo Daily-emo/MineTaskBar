@@ -131,37 +131,48 @@ inline std::size_t checkedLength(Text value, std::size_t maximum) {
     return n;
 }
 
-inline constexpr wchar_t timeoutMessage[]=L"连接或下载超过 5 秒，请重试。";
-inline int remaining(const Job& job,Tick now=GetTickCount64()){
+enum class Kind { Latest, Manifest, Image };
+inline constexpr wchar_t checkTimeout[]=L"检查更新超时（5 秒），请重试。";
+inline constexpr wchar_t transferTimeout[]=L"下载连接超时，请重试。";
+inline void requireActive(const Job& job){
     if(job.cancelled.load())throw Error{L"已取消更新"};
-    if(now>=job.deadline)throw Error{timeoutMessage};
-    const auto left=job.deadline-now;
-    return int(left<networkBudgetMs?left:networkBudgetMs);
 }
-[[noreturn]] inline void failure() {
+inline int remainingCheck(const Job& job,Tick now=GetTickCount64()){
+    requireActive(job);
+    if(now>=job.checkDeadline)throw Error{checkTimeout};
+    const auto left=job.checkDeadline-now;
+    return int(left<checkBudgetMs?left:checkBudgetMs);
+}
+inline int operationTimeout(const Job& job,Kind kind,Tick now=GetTickCount64()){
+    if(kind==Kind::Latest)return remainingCheck(job,now);
+    requireActive(job);
+    return transferIoTimeoutMs;
+}
+[[noreturn]] inline void failure(Kind kind) {
     auto code = GetLastError();
-    if (code == ERROR_WINHTTP_TIMEOUT) throw Error{timeoutMessage};
+    if (code == ERROR_WINHTTP_TIMEOUT) throw Error{kind==Kind::Latest?checkTimeout:transferTimeout};
     if (code == ERROR_WINHTTP_SECURE_FAILURE) throw Error{L"GitHub 安全连接验证失败"};
     throw Error{L"无法连接 GitHub（" + std::to_wstring(code) + L"）"};
 }
-// Synchronous WinHTTP timeouts bound individual operations. The coordinator
-// independently invalidates the whole request at the original click deadline.
-inline void setTimeouts(HINTERNET handle,const Job& job){
-    const int ms=remaining(job);
-    if(!WinHttpSetTimeouts(handle,ms,ms,ms,ms))failure();
+// WinHTTP applies the receive timeout to each read. Slow, active transfers
+// can keep receiving data long after the version lookup deadline has passed.
+inline void setTimeouts(HINTERNET handle,const Job& job,Kind kind){
+    const int ms=operationTimeout(job,kind);
+    if(!WinHttpSetTimeouts(handle,ms,ms,ms,ms))failure(kind);
 }
 struct Internet {
     HINTERNET h;
-    explicit Internet(HINTERNET handle) : h(handle) { if (!h) failure(); }
+    Kind kind;
+    Internet(HINTERNET handle,Kind purpose) : h(handle),kind(purpose) { if (!h) failure(kind); }
     Internet(const Internet&) = delete;
     Internet& operator=(const Internet&) = delete;
     ~Internet() { WinHttpCloseHandle(h); }
     void set(DWORD option, DWORD v) const {
-        if (!WinHttpSetOption(h,option,&v,sizeof(v))) failure();
+        if (!WinHttpSetOption(h,option,&v,sizeof(v))) failure(kind);
     }
 };
 
-inline std::wstring header(HINTERNET request, DWORD name) {
+inline std::wstring header(HINTERNET request, DWORD name,Kind kind) {
     DWORD bytes=0, index=0;
     if (WinHttpQueryHeaders(request,name,nullptr,nullptr,&bytes,&index))
         throw Error{L"响应头无效"};
@@ -170,7 +181,7 @@ inline std::wstring header(HINTERNET request, DWORD name) {
         bytes > 16385 * sizeof(wchar_t) || bytes % sizeof(wchar_t)) throw Error{L"响应头无效或过长"};
     std::wstring value(bytes/sizeof(wchar_t),L'\0');
     index=0;
-    if (!WinHttpQueryHeaders(request,name,nullptr,value.data(),&bytes,&index)) failure();
+    if (!WinHttpQueryHeaders(request,name,nullptr,value.data(),&bytes,&index)) failure(kind);
     value.resize(bytes/sizeof(wchar_t));
     if (value.empty() || value.find(L'\0') != value.npos) throw Error{L"响应头无效"};
     bytes=0;
@@ -179,41 +190,41 @@ inline std::wstring header(HINTERNET request, DWORD name) {
     return value;
 }
 
-enum class Kind { Latest, Manifest, Image };
 struct Session {
-    Internet session{WinHttpOpen((L"MineTaskBar/"+currentVersion()+L" (update)").c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                                 WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0)};
-    explicit Session(const Job& job) {
-        setTimeouts(session.h,job);
+    Kind kind;
+    Internet session;
+    explicit Session(Kind purpose):kind(purpose),session(WinHttpOpen((L"MineTaskBar/"+currentVersion()+L" (update)").c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                                 WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0),kind){
         session.set(WINHTTP_OPTION_CONNECT_RETRIES,1);
         session.set(WINHTTP_OPTION_SECURE_PROTOCOLS,WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 |
                                                     WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3);
     }
-    Bytes get(Job& job, Target target, Kind kind,
+    Bytes get(Job& job, Target target,
               Version* tag=nullptr, std::uint64_t expected=0) const {
         const bool image = kind == Kind::Image;
         const auto limit = image ? MaxImage : MaxManifest;
         for (unsigned redirects=0;;++redirects) {
-            setTimeouts(session.h,job);
-            Internet connection(WinHttpConnect(session.h,target.host.c_str(),INTERNET_DEFAULT_HTTPS_PORT,0));
-            remaining(job);
+            setTimeouts(session.h,job,kind);
+            Internet connection(WinHttpConnect(session.h,target.host.c_str(),INTERNET_DEFAULT_HTTPS_PORT,0),kind);
+            operationTimeout(job,kind);
             Internet request(WinHttpOpenRequest(connection.h,L"GET",target.path.c_str(),nullptr,
                 WINHTTP_NO_REFERER,WINHTTP_DEFAULT_ACCEPT_TYPES,
-                WINHTTP_FLAG_SECURE | WINHTTP_FLAG_REFRESH | WINHTTP_FLAG_ESCAPE_DISABLE_QUERY));
+                WINHTTP_FLAG_SECURE | WINHTTP_FLAG_REFRESH | WINHTTP_FLAG_ESCAPE_DISABLE_QUERY),kind);
             request.set(WINHTTP_OPTION_DISABLE_FEATURE,WINHTTP_DISABLE_COOKIES |
                 WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_AUTHENTICATION);
             request.set(WINHTTP_OPTION_AUTOLOGON_POLICY,WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH);
-            setTimeouts(request.h,job);
+            setTimeouts(request.h,job,kind);
             if (!WinHttpSendRequest(request.h,L"Accept-Encoding: identity\r\n",DWORD(-1),
-                    WINHTTP_NO_REQUEST_DATA,0,0,0)) failure();
-            setTimeouts(request.h,job);
-            if (!WinHttpReceiveResponse(request.h,nullptr)) failure();
-            remaining(job);
+                    WINHTTP_NO_REQUEST_DATA,0,0,0)) failure(kind);
+            if(kind==Kind::Latest)setTimeouts(request.h,job,kind);
+            else requireActive(job);
+            if (!WinHttpReceiveResponse(request.h,nullptr)) failure(kind);
+            operationTimeout(job,kind);
             DWORD status=0, length=sizeof(status);
             if (!WinHttpQueryHeaders(request.h,WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                                     nullptr,&status,&length,nullptr)) failure();
+                                     nullptr,&status,&length,nullptr)) failure(kind);
             if (status==301 || status==302 || status==303 || status==307 || status==308) {
-                auto location=header(request.h,WINHTTP_QUERY_LOCATION);
+                auto location=header(request.h,WINHTTP_QUERY_LOCATION,kind);
                 if (kind==Kind::Latest && tag) { *tag=releaseVersion(location); return {}; }
                 if (!image || redirects>=3) throw Error{L"GitHub 下载重定向异常"};
                 target=assetTarget(location);
@@ -221,9 +232,9 @@ struct Session {
             }
             if (status!=200) throw Error{L"GitHub 请求失败（HTTP " + std::to_wstring(status) + L"）"};
             if (kind==Kind::Latest) throw Error{L"未能识别 GitHub 最新正式版"};
-            const auto encoding=header(request.h,WINHTTP_QUERY_CONTENT_ENCODING);
+            const auto encoding=header(request.h,WINHTTP_QUERY_CONTENT_ENCODING,kind);
             if (!encoding.empty() && encoding!=L"identity") throw Error{L"服务器返回了未知编码"};
-            const auto size=header(request.h,WINHTTP_QUERY_CONTENT_LENGTH);
+            const auto size=header(request.h,WINHTTP_QUERY_CONTENT_LENGTH,kind);
             const std::size_t declared=size.empty()?0:checkedLength(size,limit);
             if (declared && expected && declared!=expected) throw Error{L"发布文件大小与预期不符"};
             const std::size_t wanted=declared?declared:std::size_t(expected);
@@ -231,15 +242,15 @@ struct Session {
             result.reserve(wanted);
             std::array<std::uint8_t,16384> chunk;
             for (;;) {
-                setTimeouts(request.h,job);
+                requireActive(job);
                 DWORD n=0;
-                if (!WinHttpReadData(request.h,chunk.data(),DWORD(chunk.size()),&n)) failure();
+                if (!WinHttpReadData(request.h,chunk.data(),DWORD(chunk.size()),&n)) failure(kind);
                 if (!n) break;
                 if (n > (wanted?wanted:limit) - result.size()) throw Error{L"下载内容超出预期大小"};
                 result.insert(result.end(),chunk.data(),chunk.data()+n);
                 if (image && wanted) job.percent.store(int(99*result.size()/wanted));
             }
-            remaining(job);
+            operationTimeout(job,kind);
             if (result.empty() || (wanted && result.size()!=wanted)) throw Error{L"下载不完整，请重试"};
             return result;
         }
@@ -247,32 +258,36 @@ struct Session {
 };
 } // namespace github
 
-// One click owns one Job. Redirects, checksums and the image share its deadline.
-inline Offer latest(Job& job) {
-    github::remaining(job);
-    github::Session session(job);
+// Resolve just the tag. A current or older release never needs its manifest.
+inline Version latestVersion(Job& job) {
+    github::remainingCheck(job);
+    github::Session session(github::Kind::Latest);
     Version version{};
-    session.get(job,{L"github.com",std::wstring(github::Repo)+L"/releases/latest"},
-                github::Kind::Latest,&version);
+    session.get(job,{L"github.com",std::wstring(github::Repo)+L"/releases/latest"},&version);
+    github::remainingCheck(job);
+    return version;
+}
+
+inline Offer releaseManifest(Version version, Job& job) {
+    github::requireActive(job);
     const auto v=versionText(version);
+    if(!parseVersion(v))throw Error{L"发布版本无效"};
+    github::Session session(github::Kind::Manifest);
     const auto manifest=session.get(job,{L"raw.githubusercontent.com",
-        std::wstring(github::Repo)+L"/v"+v+L"/docs/SHA256SUMS-"+v+L".txt"},github::Kind::Manifest);
+        std::wstring(github::Repo)+L"/v"+v+L"/docs/SHA256SUMS-"+v+L".txt"});
     return github::parseManifest(version,{reinterpret_cast<const char*>(manifest.data()),manifest.size()});
 }
 
 inline std::vector<std::uint8_t> download(const Offer& offer, Job& job) {
-    github::remaining(job);
+    github::requireActive(job);
     job.percent.store(0);
-    auto v=versionText(offer.version);
+    const auto v=versionText(offer.version);
     if (!parseVersion(v) || !github::validDigest(std::wstring_view(offer.sha256)) ||
         offer.size > github::MaxImage) throw Error{L"更新信息无效"};
-    github::Session session(job);
+    github::Session session(github::Kind::Image);
     auto bytes=session.get(job,{L"github.com",
-        std::wstring(github::Repo)+L"/releases/download/v"+v+L"/TaskbarMonitor.exe"},
-        github::Kind::Image,nullptr,offer.size);
-    // The local prepare() phase authenticates the complete image against
-    // the manifest before creating a file, outside the network time budget.
-    github::remaining(job);
+        std::wstring(github::Repo)+L"/releases/download/v"+v+L"/TaskbarMonitor.exe"},nullptr,offer.size);
+    github::requireActive(job);
     job.percent.store(100);
     return bytes;
 }

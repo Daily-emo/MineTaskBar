@@ -102,16 +102,26 @@ void offline() {
         rejected([&]{gh::checkedLength(bad,gh::MaxImage);},"invalid content length");
     Job stopped; stopped.cancelled=true;
     const Offer offer{{1,1,1},0,std::wstring(64,L'a')};
-    rejected([&]{latest(stopped);},"cancel before query");
+    rejected([&]{latestVersion(stopped);},"cancel before query");
     rejected([&]{download(offer,stopped);},"cancel before download");
-    rejected([&]{gh::remaining(stopped,stopped.deadline);},"cancel wins over deadline");
+    rejected([&]{gh::remainingCheck(stopped,stopped.checkDeadline);},"cancel wins over deadline");
     Job timed(1000);
-    check(timed.deadline==6000&&gh::remaining(timed,1000)==5000,"five seconds from click");
-    check(gh::remaining(timed,4900)==1100&&gh::remaining(timed,5999)==1,
-          "every HTTP step inherits the remaining budget");
-    rejected([&]{gh::remaining(timed,6000);},"time limit");
-    rejected([&]{gh::remaining(timed,6001);},"past deadline");
-    check(networkDeadline(UINT64_MAX-100)==UINT64_MAX,"deadline cannot wrap");
+    check(timed.checkDeadline==6000&&gh::remainingCheck(timed,1000)==5000,"five seconds from click");
+    check(gh::remainingCheck(timed,4900)==1100&&gh::remainingCheck(timed,5999)==1,
+          "lookup operations share only the check budget");
+    rejected([&]{gh::remainingCheck(timed,6000);},"time limit");
+    rejected([&]{gh::remainingCheck(timed,6001);},"past deadline");
+    check(checkDeadlineFrom(UINT64_MAX-100)==UINT64_MAX,"deadline cannot wrap");
+    for(const auto kind:{gh::Kind::Manifest,gh::Kind::Image}){
+        check(gh::operationTimeout(timed,kind,5999)==transferIoTimeoutMs,"transfer gets a full fresh timeout");
+        check(gh::operationTimeout(timed,kind,6000)==transferIoTimeoutMs,"expired lookup does not abort a download");
+        check(gh::operationTimeout(timed,kind,600000)==transferIoTimeoutMs,"no total timeout on long active transfers");
+        rejected([&]{gh::operationTimeout(stopped,kind,1000);},"a transfer can still be cancelled");
+    }
+    check(gh::operationTimeout(timed,gh::Kind::Latest,5999)==1,"lookup bound retained");
+    rejected([&]{gh::operationTimeout(timed,gh::Kind::Latest,6000);},"late lookup rejected");
+    rejected([&]{releaseManifest(offer.version,stopped);},"cancelled before loading the manifest");
+    check(transferIoTimeoutMs>checkBudgetMs,"independent stalled I/O timeout");
     Job job;
     rejected([&]{download({offer.version,gh::MaxImage+1,offer.sha256},job);},"reject oversized offer before I/O");
     rejected([&]{download({offer.version,0,L""},job);},"reject unverified offer before I/O");
@@ -119,19 +129,29 @@ void offline() {
 }
 
 int main(int argc,char** argv) {
-    const bool live=argc==2 && std::string_view(argv[1])=="--live";
+    const bool delayed=argc==2 && std::string_view(argv[1])=="--live-slow";
+    const bool live=delayed||(argc==2 && std::string_view(argv[1])=="--live");
     if (argc!=1 && !live) return 2;
     try {
         offline();
         std::printf("GitHub offline checks: %u, failures: %u\n",checks,errors);
         if (errors) return 1;
         if (live) {
-            Job job;
-            const auto offer=latest(job);
+            // Explicit transport diagnostics always verify a published attachment
+            // in memory. The application stops at the tag unless a newer version exists.
+            const auto start=GetTickCount64();
+            Job job(start);
+            const auto tag=latestVersion(job);
+            std::printf("Version lookup completed in %llu ms.\n",GetTickCount64()-start);
+            if(delayed)Sleep(5500);
+            const auto offer=releaseManifest(tag,job);
             std::printf("Latest v%ls, size %llu, notes %zu UTF-16 units, SHA-256 %ls\n",
                         versionText(offer.version).c_str(),
                         static_cast<unsigned long long>(offer.size),offer.notes.size(),offer.sha256.c_str());
             const auto image=download(offer,job);
+            const auto elapsed=GetTickCount64()-start;
+            std::printf("Elapsed: %llu ms, including simulated delay: %d ms.\n",elapsed,delayed?5500:0);
+            if(delayed && elapsed<=checkBudgetMs)return 1;
             auto hash=sha256(image);
             if (job.percent.load()!=100 || hash!=offer.sha256 || (offer.size && offer.size!=image.size())) return 1;
             std::printf("Verified %zu bytes in memory, SHA-256 %ls. No file written or executed.\n",

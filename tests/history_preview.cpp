@@ -455,8 +455,8 @@ void previewUpdates(Desktop& d,HWND hwnd){
     expect(visible(d.updateProgress_)&&!d.updateCheck_.IsEnabled(),"installation does not offer another action");
     state(Phase::Idle);pump(270);
     state(Phase::Checking);pump(100);
-    state(Phase::Failed,0,L"连接或下载超过 5 秒，请重试。");pump(320);
-    expect(credits.Text()==L"连接或下载超过 5 秒，请重试。"&&button()==L"重试"&&!visible(d.updateProgress_)&&
+    state(Phase::Failed,0,L"检查更新超时（5 秒），请重试。");pump(320);
+    expect(credits.Text()==L"检查更新超时（5 秒），请重试。"&&button()==L"重试"&&!visible(d.updateProgress_)&&
            d.updateCheck_.IsEnabled(),"failure re-enables manual retry");
     fits();shot(hwnd,"about-timeout.bmp",0);
     state(Phase::Checking);state(Phase::Current);pump(310);

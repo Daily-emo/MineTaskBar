@@ -42,10 +42,10 @@ inline std::optional<Version> parseVersion(std::wstring_view text){
 }
 struct Offer {Version version; std::uint64_t size{}; std::wstring sha256; std::wstring notes{};};
 struct Job {
-    const Tick deadline;
+    const Tick checkDeadline;
     std::atomic_bool cancelled{};
     std::atomic_int percent{};
-    explicit Job(Tick clicked=GetTickCount64()):deadline(networkDeadline(clicked)){}
+    explicit Job(Tick clicked=GetTickCount64()):checkDeadline(checkDeadlineFrom(clicked)){}
 };
 struct Error {std::wstring message;};
 inline std::wstring sha256(std::span<const std::uint8_t> data){

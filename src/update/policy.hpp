@@ -4,14 +4,14 @@
 namespace tb::update {
 using Tick=std::uint64_t;
 enum class Phase { Idle, Checking, Current, Downloading, Verifying, Installing, Failed };
-inline constexpr Tick networkBudgetMs=5000;
-constexpr Tick networkDeadline(Tick start) noexcept {
-    return start>UINT64_MAX-networkBudgetMs?UINT64_MAX:start+networkBudgetMs;
+// Only resolving the latest stable tag is timed from the button click.
+inline constexpr Tick checkBudgetMs=5000;
+constexpr Tick checkDeadlineFrom(Tick start) noexcept {
+    return start>UINT64_MAX-checkBudgetMs?UINT64_MAX:start+checkBudgetMs;
 }
-constexpr bool networking(Phase p)noexcept{
-    return p==Phase::Checking||p==Phase::Downloading;
-}
+// A download has no elapsed-time cap. Bound a stalled network operation.
+inline constexpr int transferIoTimeoutMs=30000;
 constexpr bool busy(Phase p)noexcept{
-    return networking(p)||p==Phase::Verifying||p==Phase::Installing;
+    return p==Phase::Checking||p==Phase::Downloading||p==Phase::Verifying||p==Phase::Installing;
 }
 }
