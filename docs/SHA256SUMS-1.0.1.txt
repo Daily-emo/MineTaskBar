@@ -1,6 +1,0 @@
-8f41e3d42184d977fb223f3f676039940d0881a6741aec52718f32b51911d291  TaskbarMonitor.exe
-9bb1cf4d429abef96da1b7ca59120d85956c58cac764886280afe03dc56a5935  resources/HAWK.sys
-355772211c1c5ac7e69e480efbc3da7d2d3a4638f08cc787b0bac535ce690696  resources/icon.ico
-a13704e8d3c7fa13f434ddbfb31d79ee76d41586a1faccbc657ffbf608793427  resources/icon-packed.ico
-# size=929792
-# notes=点击检查更新后直接下载并重启，联网限时 5 秒。CPU 温度高于 85°C 时数字标红，异常记录保存在 INI 中并默认折叠。优化关于软件的标题与进度动画。

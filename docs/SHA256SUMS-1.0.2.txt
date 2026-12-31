@@ -1,0 +1,6 @@
+38c8b95ae6da5790c753a6261ed2648f54e6d32642f0d68d5f989294481728d6  TaskbarMonitor.exe
+9bb1cf4d429abef96da1b7ca59120d85956c58cac764886280afe03dc56a5935  resources/HAWK.sys
+355772211c1c5ac7e69e480efbc3da7d2d3a4638f08cc787b0bac535ce690696  resources/icon.ico
+a13704e8d3c7fa13f434ddbfb31d79ee76d41586a1faccbc657ffbf608793427  resources/icon-packed.ico
+# size=933888
+# notes=设置窗口按内容自动调高，展开和收起卡片时同步调整窗口。折线图保持简洁，温度异常记录和关于软件可分别展开。

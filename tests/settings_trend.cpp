@@ -22,30 +22,29 @@ static void projectionChanges(){
     SettingsTrend t;
     Projection view;
     auto render=[&]{return view.Update(t,84.5f,28);};
-    auto first=render();assert(!first.curve&&first.tip);
+    assert(!render() && view.used==0);
     for(int i=0;i<24;++i)t.Push(42.,i*400);
-    auto populated=render();assert(populated.curve&&populated.tip&&view.visible==24&&view.tenths==92);
+    assert(render() && view.used==24);
     assert(segments(view)==std::vector<int>{24});
-    auto same=render();assert(!same.curve&&!same.tip);
-    t.Push(42.,9600); // the plotted window slides across identical values
-    auto flat=render();assert(!flat.curve&&!flat.tip);
-    t.Push(42.,10008);
-    auto jitter=render();assert(!jitter.curve&&!jitter.tip);
-    t.Push(42.,10500);
-    auto longer=render();assert(!longer.curve&&longer.tip&&view.tenths==93);
+    assert(!render());
+    // The visible points stay fixed even as a flat series slides at irregular intervals.
+    for(auto at:{9600u,10008u,10500u}){
+        t.Push(42.,at);
+        assert(!render() && view.revision==t.revision && view.used==24);
+    }
     t.Push(43.,10900);
-    auto shifted=render();assert(shifted.curve&&!shifted.tip);
-    auto height=view.Update(t,84.5f,34);assert(height.curve&&!height.tip);
-    auto resized=view.Update(t,85,34);assert(resized.curve&&!resized.tip);
-    auto narrow=view.Update(t,4,34);assert(narrow.curve&&narrow.tip&&view.visible==1&&view.used==0);
-    auto restored=render();assert(restored.curve&&restored.tip&&view.used==24);
+    assert(render());
+    assert(view.Update(t,84.5f,34));
+    assert(view.Update(t,85,34));
+    assert(view.Update(t,4,34) && t.Visible(4)==1 && view.used==0);
+    assert(render() && view.used==24);
     // No view updates while minimized. An entire ring can wrap before the first restore.
     const auto previous=view.revision;
     for(int i=1;i<=512;++i)t.Push(double(i%27),10900+i*400);
     assert(t.revision==previous+512&&view.revision==previous);
-    auto resumed=render();assert(resumed.curve&&view.revision==t.revision&&view.visible==24);
-    auto idle=render();assert(!idle.curve&&!idle.tip);
-    puts("PASS series-local rendering, flat window, tooltip precision, resize and deferred first repaint");
+    assert(render() && view.revision==t.revision && view.used==24);
+    assert(!render());
+    puts("PASS series-local rendering, timestamp-only changes, resize and deferred repaint");
 }
 
 static void discontinuities(){
@@ -62,10 +61,9 @@ static void discontinuities(){
     render();
     sample(4,tb::TempViewState::Held);
     sample(5,tb::TempViewState::Unavailable);
-    auto held=render();
-    assert(!held.curve&&!held.tip&&temp.revision==3&&history.series[0].revision==5);
+    assert(!render()&&temp.revision==3&&history.series[0].revision==5);
     sample(6,tb::TempViewState::Fresh);sample(7,tb::TempViewState::Fresh);
-    assert(render().curve&&temp.visible==5&&temp.tenths==24);
+    assert(render()&&temp.used==5);
     assert((segments(temp)==std::vector<int>{3,2}));
     cpu.Update(history.series[0],200,28);
     assert(segments(cpu)==std::vector<int>{7});
@@ -81,11 +79,24 @@ static void discontinuities(){
     Projection view;
     view.Update(t,200,28);
     assert((segments(view)==std::vector<int>{2,2,2}));
-    assert(t.count==6&&t.revision==6&&t.Span(200)==4500);
+    assert(t.count==6&&t.revision==6);
     for(int i=1;i<=512;++i)t.Push(17.,4600+i*400);
     view.Update(t,2000,28);
     assert(segments(view)==std::vector<int>{512});
-    puts("PASS invalid, held, skipped and expired samples split only the affected curves, ring wrap clears old gaps");
+    // A silent time jump splits the line even when every plotted Y is identical.
+    SettingsTrend flat;
+    for(auto at:{1000u,1400u,1800u,2200u})flat.Push(42.,at);
+    Projection narrow;
+    assert(narrow.Update(flat,14.5f,28) && segments(narrow)==std::vector<int>{4});
+    flat.Push(42.,2200+taskbar::Reading::ttl);
+    assert(narrow.Update(flat,14.5f,28) && segments(narrow)==std::vector<int>{3});
+    flat.Push(42.,4700);
+    assert(narrow.Update(flat,14.5f,28) && (segments(narrow)==std::vector<int>{2,2}));
+    flat.Push(42.,100);
+    assert(narrow.Update(flat,14.5f,28) && segments(narrow)==std::vector<int>{2});
+    flat.Push(42.,500);
+    assert(narrow.Update(flat,14.5f,28) && (segments(narrow)==std::vector<int>{2,2}));
+    puts("PASS invalid, held, skipped and expired samples split only affected curves; ring wrap and clock reset");
 }
 
 static auto plot(const SettingsTrend& series){

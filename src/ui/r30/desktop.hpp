@@ -9,6 +9,7 @@
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <future>
+#include <functional>
 #include <memory>
 #include <shellapi.h>
 #include <winrt/Windows.Globalization.h>
@@ -108,19 +109,18 @@ public:
     bool writingThermals_{};
     std::future<bool> preferencesWorker_;uint64_t prefsWanted_{},prefsStarted_{},prefsSaved_{},prefsFailed_{};
     C::StackPanel settingsPage_{nullptr};
-    C::Expander settingsAbout_{nullptr},thermalExpander_{nullptr};
-    bool thermalClosing_{};
-    double thermalHeaderHeight_{50};
+    static constexpr int DisclosureHeight=48,DisclosureGap=8;
+#include "settings_disclosure.inc"
+    Disclosure settingsAbout_,thermalExpander_;
     C::ScrollViewer settingsScroll_{nullptr};
-    double settingsHeaderHeight_{48};
     C::TextBlock settingsAboutLabel_{nullptr};
     std::vector<X::FrameworkElement> settingsInputs_;
     UI::Dispatching::DispatcherQueueTimer settingsResizeTimer_{nullptr};
     Clock::time_point settingsResizeStart_{};
     int settingsStartHeight_{},settingsGoalHeight_{},settingsStartY_{},settingsGoalY_{};
-    bool settingsPreparing_{},settingsAboutClosing_{};
+    bool settingsPreparing_{};
     SettingsGeometryOwner settingsGeometry_;
-    bool settingsNativeTracking_{};
+    std::optional<int> settingsAnchorY_;
     struct WarmGeometry { HMONITOR monitor{}; RECT work{},bounds{}; UINT dpi{}; int wChrome{},hChrome{}; bool commonScale{}; } warmGeometry_;
     struct PreparedEvent {thermal_events::Event input{};std::array<std::wstring,4> text;};
     std::array<PreparedEvent,thermal_events::Capacity> preparedEvents_{};
@@ -179,7 +179,7 @@ public:
     std::shared_ptr<int> alive_=std::make_shared<int>(0);
     static inline constexpr wchar_t Name[]=L"DailyEmo.TaskBar.Native.Host.010";
     static inline constexpr UINT ContextTest=WM_APP+111,CloseContextTest=WM_APP+112;
-    static constexpr int InitialWidth=568,InitialHeight=400; // bootstrap only; measured before activation
+    static constexpr int InitialHeight=400; // bootstrap only; measured before activation
     static std::wstring SysTaskManager(){
         wchar_t root[MAX_PATH]{};
         if(UINT n=GetSystemDirectoryW(root,_countof(root));n>0&&n<_countof(root))return std::wstring{root}+L"\\Taskmgr.exe";
@@ -486,14 +486,19 @@ public:
         content.DoubleTapped([this](auto&&,auto&& e){e.Handled(true);AssignedApplication();});
     }
 
-    static void PositionPopup(HWND hwnd,int widthDip,int heightDip){
+    static void PositionPopup(HWND hwnd,int widthDip,int heightDip,bool settings=false){
         MONITORINFO m{};m.cbSize=sizeof(m);
         HMONITOR mon=MonitorFromWindow(GetForegroundWindow(),MONITOR_DEFAULTTOPRIMARY);
         if(!GetMonitorInfoW(mon,&m))return;
         if(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST)!=mon)
             SetWindowPos(hwnd,nullptr,m.rcWork.left,m.rcWork.top,0,0,SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOSIZE);
         int dpi=GetDpiForWindow(hwnd);if(dpi<=0)dpi=96;
-        auto r=m.rcWork;const LONG w=(std::min)(LONG(MulDiv(widthDip,dpi,96)),r.right-r.left);
+        auto r=m.rcWork;LONG w=(std::min)(LONG(MulDiv(widthDip,dpi,96)),r.right-r.left);
+        if(settings){
+            RECT window{},client{};
+            if(GetWindowRect(hwnd,&window)&&GetClientRect(hwnd,&client))
+                w=popup_minimum::SettingsFrameWidth(dpi,window.right-window.left-client.right,r.right-r.left);
+        }
         const LONG h=(std::min)(LONG(MulDiv(heightDip,dpi,96)),r.bottom-r.top);
         SetWindowPos(hwnd,nullptr,r.left+(r.right-r.left-w)/2,r.top+(r.bottom-r.top-h)/2,w,h,SWP_NOACTIVATE|SWP_NOZORDER);
     }
@@ -513,8 +518,8 @@ public:
                 history_=nullptr;
             }else{
                 ReleaseStartupView();overview_.reset();appCaption_=nullptr;chooseApp_=nullptr;chooseAppRow_=nullptr;settingNote_=nullptr;thermalCells_.clear();thermalStatus_=nullptr;thermalEmpty_=nullptr;
-                ResetUpdateUI();StopSettingsMotion();settingsGeometry_.Reset();settingsNativeTracking_=false;settingsInputs_.clear();settingsAbout_=nullptr;settingsScroll_=nullptr;settingsAboutLabel_=nullptr;settingsHeaderHeight_=48;settingsAboutClosing_=false;
-                thermalTable_=nullptr;thermalExpander_=nullptr;thermalClosing_=false;thermalHeaderHeight_=50;
+                ResetUpdateUI();StopSettingsMotion();settingsGeometry_.Reset();settingsAnchorY_.reset();settingsInputs_.clear();settingsAbout_={};settingsScroll_=nullptr;settingsAboutLabel_=nullptr;
+                thermalTable_=nullptr;thermalExpander_={};
                 settingsPage_=nullptr;settingsFitQueued_=false;settingsPreparing_=false;settings_=nullptr;
             }
             const bool reopen=life.reopenRequested;
@@ -546,11 +551,12 @@ public:
         if(!history&&CanUseWarmGeometry()){
             const auto b=warmGeometry_.bounds;
             SetWindowPos(hwnd,nullptr,b.left,b.top,b.right-b.left,b.bottom-b.top,SWP_NOACTIVATE|SWP_NOZORDER);
-        }else PositionPopup(hwnd,width,height);
+        }else PositionPopup(hwnd,width,height,!history);
         const auto index=unsigned(history);
         popupLife_[index]={hwnd,false,false,std::make_shared<int>(0)};
         SetWindowSubclass(hwnd,popup_minimum::Proc,2,index);
-        if(!history)settingsNativeTracking_=SetWindowSubclass(hwnd,SettingsWndProc,1,reinterpret_cast<DWORD_PTR>(this))!=FALSE;
+        if(!history&&!SetWindowSubclass(hwnd,SettingsWndProc,1,reinterpret_cast<DWORD_PTR>(this)))
+            Trace("settings size hook unavailable\n");
         std::weak_ptr<int> guard=alive_;
         window.Closed([this,guard,index,hwnd](auto&&,auto&&){
             if(!guard.lock())return;
@@ -727,7 +733,7 @@ public:
         if(popupLife_[0].closed){popupLife_[0].reopenRequested=true;return;}
         if(!settings_){
             settingsPreparing_=true;
-            settings_=Popup(L"设置",InitialWidth,InitialHeight,false);
+            settings_=Popup(L"设置",popup_minimum::SettingsWidth,InitialHeight,false);
             C::StackPanel page;page.Padding({20,16,20,18});
             page.Resources(SettingsResources());settingsPage_=page;
             AddOverview(page);
@@ -777,7 +783,7 @@ public:
                 [this,guard](auto&&,auto&&){if(guard.lock())SettingsContentChanged();});
             Note(settingNote_,prefsFailed_&&prefsFailed_==prefsWanted_?L"保存失败，请检查程序目录的写入权限。":L"");
             settingNote_.Margin({2,8,2,0});page.Children().Append(settingNote_);
-            AddSettingsDetails(page,items);
+            AddSettingsDetails();
             page.VerticalAlignment(X::VerticalAlignment::Top);
             page.HorizontalAlignment(X::HorizontalAlignment::Stretch);
             C::ScrollViewer scroll;scroll.HorizontalScrollMode(C::ScrollMode::Disabled);
@@ -794,8 +800,6 @@ public:
                 settings_.DispatcherQueue().TryEnqueue(UI::Dispatching::DispatcherQueuePriority::Low,[this,guard]{
                     if(!guard.lock())return;
                     for(auto& c:settingsInputs_)c.ClearValue(X::FrameworkElement::MaxHeightProperty());
-                    settingsAbout_.ClearValue(X::FrameworkElement::MaxHeightProperty());
-                    thermalExpander_.ClearValue(X::FrameworkElement::MaxHeightProperty());
                     settingsPreparing_=false;QueueSettingsFit();
                 });
             });

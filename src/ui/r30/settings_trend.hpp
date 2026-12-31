@@ -4,40 +4,33 @@
 #include <array>
 #include <bitset>
 #include <cmath>
+#include <cstdint>
 #include <optional>
 
 namespace taskbar {
-// Memory only, three rings occupy about 24 KiB. UI resizes are read-only.
+// Only the latest timestamp is needed to detect gaps between valid readings.
 struct SettingsTrend {
     static constexpr int Capacity=512;
     static constexpr float Pitch=3.5f;
-    struct Sample { double value{}; std::uint64_t ms{}; };
-    std::array<Sample,Capacity> samples{};
+    std::array<double,Capacity> samples{};
     std::bitset<Capacity> breakBefore;
-    std::uint64_t revision{};
+    std::uint64_t revision{},lastAt{};
     int count{},next{};
     bool gap{};
     void Push(std::optional<double> sample,std::uint64_t at=0) noexcept {
         if(!sample||!std::isfinite(*sample)){gap=true;return;}
-        const auto last=count?Get(count-1).ms:at;
-        breakBefore[next]=count&&(gap||at<last||at-last>=Reading::ttl);
+        breakBefore[next]=count&&(gap||at<lastAt||at-lastAt>=Reading::ttl);
+        lastAt=at;
         gap=false;
-        samples[next]={*sample,at};
+        samples[next]=*sample;
         next=(next+1)%Capacity;
         if(count<Capacity)++count;
         ++revision;
     }
-    const Sample& Get(int i) const noexcept{return samples[(next+Capacity-count+i)%Capacity];}
-    double At(int i) const noexcept{return Get(i).value;}
+    double At(int i) const noexcept{return samples[(next+Capacity-count+i)%Capacity];}
     int Visible(float width) const noexcept {
         if(!std::isfinite(width)||width<4)return 0;
         return (std::min)(count,1+int((std::min)((width-4)/Pitch,float(Capacity-1))));
-    }
-    std::uint64_t Span(float width) const noexcept{
-        const auto n=Visible(width);
-        if(n<2)return 0;
-        const auto first=Get(count-n).ms,last=Get(count-1).ms;
-        return last>=first?last-first:0;
     }
     template<class Add> void Project(float width,float height,Add add) const {
         const auto n=Visible(width);
@@ -55,32 +48,26 @@ struct SettingsTrend {
     }
 };
 
-// Pure per-view cache. A new reading can change the time span without moving
-// any visible point, or move the curve without changing the tooltip.
+// Only changed coordinates or segment boundaries need a WinUI redraw.
 template<class Point> struct TrendProjection {
-    struct Changes { bool curve{},tip{}; };
     std::array<Point,SettingsTrend::Capacity> points{};
     std::bitset<SettingsTrend::Capacity> starts;
-    std::uint64_t revision{},tenths{};
+    std::uint64_t revision{};
     float width{},height{};
-    int used{},visible{-1};
-    Changes Update(const SettingsTrend& series,float w,float h) noexcept {
-        if(visible>=0&&revision==series.revision&&width==w&&height==h)return {};
+    int used{};
+    bool Update(const SettingsTrend& series,float w,float h) noexcept {
+        if(revision==series.revision&&width==w&&height==h)return false;
         width=w;height=h;revision=series.revision;
-        const int n=series.Visible(w);
-        const auto span=series.Span(w);
-        const auto duration=span/100+(span%100>=50);
-        Changes changed{false,visible!=n||duration!=tenths};
-        visible=n;tenths=duration;
+        bool changed=false;
         int index=0;
         series.Project(w,h,[&](float x,float y,bool start){
             auto& p=points[index];
             if(index>=used||p.X!=x||p.Y!=y||starts[index]!=start){
-                p={x,y};starts[index]=start;changed.curve=true;
+                p={x,y};starts[index]=start;changed=true;
             }
             ++index;
         });
-        if(used!=index)changed.curve=true;
+        if(used!=index)changed=true;
         used=index;
         return changed;
     }

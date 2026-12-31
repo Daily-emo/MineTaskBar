@@ -4,6 +4,8 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <intrin.h>
+#include <chrono>
+#include <vector>
 #include "ui/platform.hpp"
 #include "sampling/sampler.hpp"
 #include "ui/launch_mode.hpp"
@@ -256,6 +258,62 @@ C::TextBlock aboutLabel(X::DependencyObject const& node,winrt::hstring const& id
     return nullptr;
 }
 
+C::Border settingsCard(Desktop& d,winrt::hstring const& id){
+    for(auto const& child:d.settingsPage_.Children()){
+        if(X::Automation::AutomationProperties::GetAutomationId(child)==id)
+            return child.try_as<C::Border>();
+    }
+    return nullptr;
+}
+
+void checkSettingsWidth(HWND hwnd,const char* name){
+    RECT client{};
+    GetClientRect(hwnd,&client);
+    const auto dpi=GetDpiForWindow(hwnd);
+    const auto expected=MulDiv(popup_minimum::SettingsWidth,dpi,96);
+    fprintf(logFile,"settings client: actual=%ldpx expected=%dpx dpi=%u\n",client.right,expected,dpi);
+    expect(dpi&&std::abs(client.right-expected)<=1,name);
+}
+
+void checkThermalLayout(Desktop& d){
+    auto general=settingsCard(d,L"SettingsCard"),thermal=settingsCard(d,L"ThermalSurface"),about=settingsCard(d,L"AboutCard");
+    expect(general&&thermal&&about&&thermal!=general&&thermal!=about,
+           "general, temperature and About are separate top-level cards");
+    if(!general||!thermal||!about)return;
+    auto content=thermal.Child().as<C::StackPanel>().Children();
+    expect(content.Size()>=2&&content.GetAt(0)==d.thermalExpander_.header&&thermal.Style()==about.Style()&&
+           thermal.CornerRadius()==about.CornerRadius()&&thermal.BorderThickness()==about.BorderThickness()&&
+           thermal.BorderThickness().Top>0&&thermal.CornerRadius().TopLeft>0,
+           "temperature expander has its own rounded About-style border");
+    auto origin=[&](C::Border const& b){return b.TransformToVisual(d.settingsPage_).TransformPoint({0,0});};
+    const auto a=origin(general),b=origin(thermal),c=origin(about);
+    const auto upper=b.Y-a.Y-general.ActualHeight(),lower=c.Y-b.Y-thermal.ActualHeight();
+    fprintf(logFile,"cards: general=%.1f thermal=%.1f about=%.1f gaps=%.1f/%.1f DIP\n",
+            general.ActualHeight(),thermal.ActualHeight(),about.ActualHeight(),upper,lower);
+    expect(std::abs(b.X-a.X)<=1&&std::abs(b.X-c.X)<=1&&
+           std::abs(thermal.ActualWidth()-general.ActualWidth())<=1&&
+           std::abs(thermal.ActualWidth()-about.ActualWidth())<=1&&
+           std::abs(upper-8)<=1&&std::abs(lower-8)<=1,
+           "temperature card keeps matching edges and 8 DIP gaps on both sides");
+    if(!d.thermalExpander_.IsExpanded()&&!d.settingsAbout_.IsExpanded())
+        expect(std::abs(thermal.ActualHeight()-about.ActualHeight())<=1,
+               "folded temperature and About cards share one header height");
+}
+
+void captureFrames(HWND hwnd,FILE* stamps,const char* folder,unsigned& frame,unsigned duration,unsigned interval=34){
+    if(!stamps){pump(duration);return;}
+    const auto start=GetTickCount64();
+    do{
+        char filename[80];
+        std::snprintf(filename,sizeof filename,"%s/frame%03u.bmp",folder,frame++);
+        const auto now=GetTickCount64();
+        shot(hwnd,filename,0);
+        std::fprintf(stamps,"%llu %s\n",now,filename);
+        const auto elapsed=GetTickCount64()-now;
+        pump(elapsed<interval?int(interval-elapsed):1);
+    }while(GetTickCount64()-start<duration);
+}
+
 // Drive the real About card with data only. Never invoke a network or restart action.
 void previewUpdates(Desktop& d,HWND hwnd){
     using Phase=tb::update::Phase;
@@ -268,8 +326,10 @@ void previewUpdates(Desktop& d,HWND hwnd){
     expect(!d.settingsAbout_.IsExpanded()&&d.updater_.phase()==Phase::Idle,"opening settings is offline");
     d.settingsAbout_.IsExpanded(true);
     pump(550);
-    const auto product=aboutLabel(d.settingsAbout_,L"AboutProduct");
-    const auto credits=aboutLabel(d.settingsAbout_,L"AboutCredits");
+    checkThermalLayout(d);
+    const auto about=settingsCard(d,L"AboutCard");
+    const auto product=aboutLabel(about,L"AboutProduct");
+    const auto credits=aboutLabel(about,L"AboutCredits");
     const auto version=L"版本 "+tb::update::currentVersion()+L"   ·   作者 Farewell";
     expect(product&&product.IsLoaded()&&product.Text()==L"Taskbar Monitor"&&product.FontSize()==18&&
            !product.IsTextTrimmed(),"Taskbar Monitor rests at 18 DIP");
@@ -280,7 +340,7 @@ void previewUpdates(Desktop& d,HWND hwnd){
     GetWindowRect(hwnd,&outer);GetClientRect(hwnd,&client);
     const UINT dpi=GetDpiForWindow(hwnd);
     const int nc=outer.right-outer.left-client.right;
-    const int minimum=MulDiv(550,dpi,96);
+    const int minimum=MulDiv(popup_minimum::SettingsWidth,dpi,96);
     MINMAXINFO track{};SendMessageW(hwnd,WM_GETMINMAXINFO,0,reinterpret_cast<LPARAM>(&track));
     expect(std::abs(track.ptMinTrackSize.x-nc-minimum)<=1,"settings enforces 550 DIP client minimum");
     expect(popup_minimum::Bounds({1,1},144,{24,32},{2000,1100},false).x==849,
@@ -355,19 +415,7 @@ void previewUpdates(Desktop& d,HWND hwnd){
         expect(stamps!=nullptr,"open animation timestamps");
     }
     unsigned frame=0;
-    auto capture=[&](unsigned duration){
-        if(!stamps){pump(duration);return;}
-        const auto start=GetTickCount64();
-        do{
-            char filename[64];
-            std::snprintf(filename,sizeof filename,"motion/frame%03u.bmp",frame++);
-            const auto now=GetTickCount64();
-            shot(hwnd,filename,0);
-            std::fprintf(stamps,"%llu %s\n",now,filename);
-            const auto elapsed=GetTickCount64()-now;
-            pump(elapsed<34?int(34-elapsed):1);
-        }while(GetTickCount64()-start<duration);
-    };
+    auto capture=[&](unsigned duration){captureFrames(hwnd,stamps,"motion",frame,duration);};
     if(record){capture(40);pump(550);}
     state(Phase::Checking);
     capture(1150);
@@ -416,6 +464,116 @@ void previewUpdates(Desktop& d,HWND hwnd){
     expect(!d.creditTimer_&&credits.Text()==hstring{version},"second click cancels previous reset timer");
     state(Phase::Downloading,42);
     d.settingsAbout_.IsExpanded(false);pump(400);
+    for(int i=0;i<40&&(d.settingsResizeTimer_||d.settingsFitQueued_);++i)pump(10);
+    expect(!d.settingsResizeTimer_&&!d.settingsFitQueued_,"About fold settles before the next drag");
+}
+
+// Measure the actual outer card and native client on the same UI turns. Capturing
+// a bitmap can block a turn, so the optional movie is a separate open/close cycle.
+void measureThermalFold(Desktop& d,HWND hwnd,RECT folded){
+    const auto card=settingsCard(d,L"ThermalSurface");
+    const double scale=GetDpiForWindow(hwnd)/96.;
+    const bool animate=Desktop::SystemAnimations();
+    struct Frame {double ms,card,client;};
+    std::vector<Frame> frames;
+    frames.reserve(64);
+    bool widthHeld=true;
+    using Time=std::chrono::steady_clock;
+    const auto start=Time::now();
+    auto observe=[&]{
+        d.settingsScroll_.UpdateLayout();
+        RECT r{};GetClientRect(hwnd,&r);
+        widthHeld&=std::abs(r.right-folded.right)<=1;
+        const double ms=std::chrono::duration<double,std::milli>(Time::now()-start).count();
+        const double h=card.ActualHeight(),window=r.bottom/scale;
+        if(frames.empty()||frames.back().card!=h||frames.back().client!=window)
+            frames.push_back({ms,h,window});
+    };
+    observe();
+    d.thermalExpander_.IsExpanded(false);
+    observe();
+    do{pump(5);observe();}while(Time::now()-start<std::chrono::milliseconds(600));
+    const auto first=frames.front(),last=frames.back();
+    const auto cardTravel=first.card-last.card,windowTravel=first.client-last.client;
+    bool monotone=true;
+    unsigned joint=0;
+    double largestCardStep=0,largestClientStep=0,lag=0;
+    fprintf(logFile,"fold: width=%ldpx animations=%d\n",folded.right,int(animate));
+    for(size_t i=0;i<frames.size();++i){
+        const auto& f=frames[i];
+        fprintf(logFile,"fold %.1f ms: card=%.1f client=%.1f DIP\n",f.ms,f.card,f.client);
+        if(!i)continue;
+        const auto cardStep=frames[i-1].card-f.card,clientStep=frames[i-1].client-f.client;
+        monotone&=cardStep>=-1&&clientStep>=-1;
+        largestCardStep=(std::max)(largestCardStep,cardStep);
+        largestClientStep=(std::max)(largestClientStep,clientStep);
+        lag=(std::max)(lag,std::abs((first.card-f.card)-(first.client-f.client)));
+        if(f.card<first.card-1&&f.card>last.card+1&&f.client<first.client-1&&f.client>last.client+1&&
+           cardStep>0)++joint;
+    }
+    fprintf(logFile,"fold: joint=%u largest steps=%.1f/%.1f max lag=%.1f DIP\n",
+            joint,largestCardStep,largestClientStep,lag);
+    expect(widthHeld&&std::abs(last.client*scale-folded.bottom)<=1,
+           "thermal fold preserves width and restores the original client height");
+    expect(cardTravel>4&&windowTravel>4&&std::abs(cardTravel-windowTravel)<=2,
+           "temperature card and native client shrink by the same amount");
+    if(animate){
+        expect(monotone&&joint>=2&&lag<=(std::max)(3.,cardTravel*0.3),
+               "temperature card and client shrink together through intermediate heights");
+        expect(largestCardStep<cardTravel*0.75&&largestClientStep<windowTravel*0.75,
+               "neither card nor window jumps straight to its final height");
+    }
+}
+
+void recordThermalMotion(Desktop& d,HWND hwnd){
+    if(!GetEnvironmentVariableW(L"MINE_CAPTURE_UPDATE",nullptr,0))return;
+    CreateDirectoryW(L"thermal-motion",nullptr);
+    auto stamps=fopen("thermal-motion/timing.txt","w");
+    expect(stamps!=nullptr,"open separate temperature animation timestamps");
+    if(!stamps)return;
+    unsigned frame=0;
+    auto capture=[&](unsigned duration){captureFrames(hwnd,stamps,"thermal-motion",frame,duration,20);};
+    capture(180);
+    d.thermalExpander_.IsExpanded(true);capture(600);
+    d.thermalExpander_.IsExpanded(false);capture(650);
+    std::fclose(stamps);
+}
+
+void previewRightEdgeDrag(Desktop& d,HWND hwnd){
+    DWORD owner{};
+    if(!GetWindowThreadProcessId(hwnd,&owner)||owner!=GetCurrentProcessId()){
+        expect(false,"resize only the isolated settings window");return;
+    }
+    RECT outer{},original{},wide{},expanded{};
+    GetWindowRect(hwnd,&outer);GetClientRect(hwnd,&original);
+    const int target=MulDiv(popup_minimum::SettingsWidth+110,GetDpiForWindow(hwnd),96);
+    outer.right+=target-original.right;
+    SendMessageW(hwnd,WM_ENTERSIZEMOVE,0,0);
+    SendMessageW(hwnd,WM_SIZING,WMSZ_RIGHT,reinterpret_cast<LPARAM>(&outer));
+    const auto resized=SetWindowPos(hwnd,nullptr,0,0,outer.right-outer.left,outer.bottom-outer.top,
+                                    SWP_NOACTIVATE|SWP_NOMOVE|SWP_NOZORDER|SWP_NOOWNERZORDER);
+    SendMessageW(hwnd,WM_EXITSIZEMOVE,0,0);
+    pump(250);GetClientRect(hwnd,&wide);
+    fprintf(logFile,"drag: before=%ldx%ld, wanted=%d, after=%ldx%ld, native result=%d, outer=%ldx%ld\n",
+            original.right,original.bottom,target,wide.right,wide.bottom,int(resized),
+            outer.right-outer.left,outer.bottom-outer.top);
+    expect(resized&&wide.right>original.right&&std::abs(wide.right-target)<=1&&
+           std::abs(wide.bottom-original.bottom)<=1,"right-edge drag changes only the settings width");
+    d.thermalExpander_.IsExpanded(true);
+    pump(600);GetClientRect(hwnd,&expanded);
+    expect(expanded.bottom>wide.bottom&&std::abs(expanded.right-wide.right)<=1,
+           "temperature expansion still fits the height after a user width change");
+    checkThermalLayout(d);
+    measureThermalFold(d,hwnd,wide);
+    checkThermalLayout(d);
+    d.settingsAbout_.IsExpanded(true);
+    pump(550);GetClientRect(hwnd,&expanded);
+    expect(expanded.bottom>wide.bottom&&std::abs(expanded.right-wide.right)<=1,
+           "About expansion also respects the user width and fits the height");
+    d.settingsAbout_.IsExpanded(false);
+    pump(500);GetClientRect(hwnd,&expanded);
+    expect(std::abs(expanded.bottom-wide.bottom)<=1&&std::abs(expanded.right-wide.right)<=1,
+           "About fold restores the widened client rectangle");
 }
 
 void previewThermal(Desktop& d,HWND hwnd){
@@ -459,18 +617,75 @@ void previewThermal(Desktop& d,HWND hwnd){
     expect(!d.thermalExpander_.IsExpanded()&&d.thermalCells_.empty()&&
            d.thermalStatus_.Text()==L"最近 2 条","folded history updates count without creating records");
     RECT before{},after{};GetClientRect(hwnd,&before);
+    checkThermalLayout(d);
+    if(d.CanUseWarmGeometry()){
+        const auto& warm=d.warmGeometry_;
+        const int predicted=warm.bounds.bottom-warm.bounds.top-warm.hChrome;
+        expect(std::abs(predicted-before.bottom)<=1,"prewarmed height matches both folded cards");
+    }
     shot(hwnd,"temperature-folded.bmp");
+    expect(X::VisualStateManager::GoToState(d.thermalExpander_.arrow,L"PointerOver",false),
+           "arrow exposes native pointer-over state");
+    shot(hwnd,"temperature-arrow-hover.bmp",100);
+    X::VisualStateManager::GoToState(d.thermalExpander_.arrow,L"Normal",false);
     d.thermalExpander_.IsExpanded(true);pump(650);GetClientRect(hwnd,&after);
     expect(d.thermalCells_.size()==2&&d.thermalCells_[0][1].Text()==L"86 °C"&&
            d.thermalCells_[1][3].Text()==L"温差过大"&&after.bottom>before.bottom,
            "expanding history shows the stored episodes and fits the window");
+    checkThermalLayout(d);
     shot(hwnd,"temperature-details.bmp");
     theme(hwnd,d.settingsScroll_,true);
     shot(hwnd,"temperature-dark.bmp");
     sample({tb::TempViewState::Fresh,85.},false);
-    d.thermalExpander_.IsExpanded(false);pump(600);GetClientRect(hwnd,&after);
+    measureThermalFold(d,hwnd,before);GetClientRect(hwnd,&after);
     expect(std::abs(after.bottom-before.bottom)<=1,"folding history restores original window height");
+    checkThermalLayout(d);
+    recordThermalMotion(d,hwnd);
     sample(original,false);
+}
+
+void previewConstrainedWindow(Desktop& d,HWND hwnd){
+    RECT initial{},client{};GetWindowRect(hwnd,&initial);GetClientRect(hwnd,&client);
+    const auto dpi=GetDpiForWindow(hwnd);
+    MONITORINFO monitor{sizeof(monitor)};
+    expect(GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&monitor),"settings work area available");
+    const int gap=MulDiv(8,dpi,96);
+    const int below=monitor.rcWork.bottom-gap;
+    const int chrome=initial.bottom-initial.top-client.bottom;
+    RECT shortBox=initial;
+    shortBox.bottom=shortBox.top+chrome+MulDiv(375,dpi,96);
+    SendMessageW(hwnd,WM_ENTERSIZEMOVE,0,0);
+    SendMessageW(hwnd,WM_SIZING,WMSZ_BOTTOM,reinterpret_cast<LPARAM>(&shortBox));
+    SetWindowPos(hwnd,nullptr,initial.left,below-(shortBox.bottom-shortBox.top),
+                 initial.right-initial.left,shortBox.bottom-shortBox.top,SWP_NOZORDER|SWP_NOACTIVATE);
+    SendMessageW(hwnd,WM_EXITSIZEMOVE,0,0);
+    pump(200);
+    RECT small{},expanded{},size{};GetWindowRect(hwnd,&small);
+    expect(small.bottom-small.top<initial.bottom-initial.top,"dragging height can leave an initially short window");
+    d.thermalExpander_.IsExpanded(true);
+    d.settingsAbout_.IsExpanded(true);
+    pump(560);
+    GetWindowRect(hwnd,&expanded);GetClientRect(hwnd,&size);
+    fprintf(logFile,"edge: top %ld -> %ld, bottom %ld (work bottom %ld), client %ld x %ld, overflow=%.1f\n",
+            small.top,expanded.top,expanded.bottom,monitor.rcWork.bottom,size.right,size.bottom,d.settingsScroll_.ScrollableHeight());
+    expect(size.right==client.right&&size.bottom>client.bottom&&expanded.top<small.top&&
+           expanded.bottom<=monitor.rcWork.bottom&&expanded.top>=monitor.rcWork.top,
+           "expanding both cards restores height and grows upward near screen bottom");
+    expect(d.settingsScroll_.ScrollableHeight()<1.5||
+           expanded.bottom-expanded.top>=monitor.rcWork.bottom-monitor.rcWork.top-2*gap,
+           "only a work-area constraint can leave content scrolling");
+    shot(hwnd,"settings-both.bmp",0);
+    // Reverse before completion. Neither the animation nor a stale queued fit
+    // may close the drawer that was just opened again.
+    d.thermalExpander_.IsExpanded(false);pump(80);
+    d.thermalExpander_.IsExpanded(true);pump(450);
+    RECT again{};GetClientRect(hwnd,&again);
+    expect(std::abs(again.bottom-size.bottom)<=1&&again.right==size.right&&d.thermalExpander_.IsExpanded(),
+           "reversed disclosure returns to its fully expanded height");
+    d.settingsAbout_.IsExpanded(false);d.thermalExpander_.IsExpanded(false);pump(500);
+    GetClientRect(hwnd,&again);
+    expect(again.right==client.right&&std::abs(again.bottom-client.bottom)<=1,
+           "short-window recovery retains width and returns to folded natural height");
 }
 
 void exercise(Desktop& d){
@@ -485,12 +700,22 @@ void exercise(Desktop& d){
         total+=n;
     }
     // Exercise the other popup with no settings interaction or active sampler.
+    d.WarmSettingsGeometry();
     d.Settings();
     auto settingsHwnd=d.HostWindow(d.settings_);
     d.settingsScroll_.IsHitTestVisible(false);
     EnableWindow(settingsHwnd,FALSE);
     pump(700);
+    checkSettingsWidth(settingsHwnd,"initial settings client width matches the 550 DIP minimum");
     checkCaption(settingsHwnd,d.settingsScroll_);
+    for(const auto& item:d.overview_->items){
+        expect(!C::ToolTipService::GetToolTip(item.plot)&&!C::ToolTipService::GetToolTip(item.plot.Parent()),
+               "settings plots have no count or duration tooltip");
+    }
+    for(auto* view:{&d.thermalExpander_,&d.settingsAbout_}){
+        expect(!view->header.Background()&&view->arrow.IsTabStop()&&view->arrow.ActualWidth()<=36,
+               "only the compact disclosure button has a hover surface");
+    }
     auto feedOverview=[&](unsigned seq,bool valid){
         tb::Snapshot frame{};frame.sequence=seq;frame.at=10000+400*seq;
         frame.cpu=20.+(seq*17)%55;frame.ram=45.+(seq*7)%15;
@@ -516,6 +741,8 @@ void exercise(Desktop& d){
     previewThermal(d,settingsHwnd);
     shot(settingsHwnd,"settings-dark.bmp");
     previewUpdates(d,settingsHwnd);
+    previewRightEdgeDrag(d,settingsHwnd);
+    previewConstrainedWindow(d,settingsHwnd);
 
     d.History();
     pump(700);
@@ -525,11 +752,14 @@ void exercise(Desktop& d){
     expect(!d.settings_,"settings closed");
     expect(!d.updateCredits_&&!d.updateProgress_&&!d.updateCheck_&&!d.updateOutgoing_&&!d.creditTimer_&&!d.updateCaption_&&!d.updateProduct_,
            "closing settings releases the inline update view");
+    // Force the measured (uncached) path after the wide manual resize.
+    d.warmGeometry_={};
     // Hold the history window open while the settings view is rebuilt.
     d.Settings();
     d.settingsScroll_.IsHitTestVisible(false);
     EnableWindow(d.HostWindow(d.settings_),FALSE);
     pump(450);
+    checkSettingsWidth(d.HostWindow(d.settings_),"reopened settings returns to the 550 DIP client width");
     expect(!d.thermalExpander_.IsExpanded()&&d.thermalStatus_.Text()==L"最近 2 条",
            "reopened settings restores the folded journal and count");
     expect(!d.settingsAbout_.IsExpanded()&&d.updater_.phase()==tb::update::Phase::Downloading,

@@ -7,6 +7,9 @@ namespace taskbar::popup_minimum {
 // History: 44 sides + calendar 364 + legend gap 14 + card sides 20 + legend 72.
 // Its short viewport scrolls the calendar/list while keeping tabs and Done visible.
 inline constexpr int SettingsWidth=550, SettingsHeight=352, HistoryWidth=516, HistoryHeight=286;
+inline int SettingsFrameWidth(UINT dpi,int chrome,int workWidth) noexcept{
+    return (std::min)(workWidth,MulDiv(SettingsWidth,dpi,96)+(std::max)(0,chrome));
+}
 inline POINT Bounds(POINT native,UINT dpi,POINT chrome,POINT work,bool history) noexcept{
     const auto one=[dpi](LONG os,int dip,LONG nc,LONG area){
         return (std::min)(area,(std::max)(os,LONG(MulDiv(dip,dpi,96))+(std::max)(0L,nc)));

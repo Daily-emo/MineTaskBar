@@ -7,7 +7,6 @@
         C::TextBlock value{nullptr};
         C::Canvas plot{nullptr};
         X::Style style{nullptr};
-        C::ToolTip tip{nullptr};
         TrendProjection<winrt::Windows::Foundation::Point> projection;
         std::vector<Line> lines;
         size_t drawn{};
@@ -30,8 +29,7 @@
         if(!overview_||overview_->minimized||popupLife_[0].closed)return;
         auto& tile=overview_->items[index];
         const float width=float(tile.plot.ActualWidth()),height=float(tile.plot.ActualHeight());
-        const auto change=tile.projection.Update(overviewHistory_.series[index],width,height);
-        if(change.curve){
+        if(tile.projection.Update(overviewHistory_.series[index],width,height)){
             // Keep a reusable native line and point collection per uninterrupted run.
             // A single isolated reading has no edge to draw and needs no XAML object.
             size_t used=0;
@@ -54,11 +52,6 @@
             for(size_t j=used;j<tile.drawn;++j)tile.lines[j].graph.Visibility(X::Visibility::Collapsed);
             tile.drawn=used;
         }
-        if(!change.tip)return;
-        const int n=tile.projection.visible;
-        wchar_t hint[64]{};
-        if(n)swprintf(hint,64,L"%d 个有效读数  ·  %.1f 秒",n,tile.projection.tenths/10.);
-        tile.tip.Content(box_value(hstring{n?hint:L"等待有效读数"}));
     }
     void DrawOverview(){
         if(!overview_||overview_->minimized||popupLife_[0].closed)return;
@@ -87,7 +80,7 @@
             }
             fluent::Column(strip,1,X::GridUnitType::Star);
             auto& item=view->items[i];
-            C::StackPanel box;box.Background(X::Media::SolidColorBrush(winrt::Windows::UI::Color{0,0,0,0}));box.Padding({12,0,12,0});box.Spacing(2);
+            C::StackPanel box;box.Padding({12,0,12,0});box.Spacing(2);
             auto caption=DetailText(names[i],L"SettingsDetailSecondary");box.Children().Append(caption);
             item.value=DetailText(i==2?L"00°C":L"00%",L"SettingsReading");SettingsId(item.value,ids[i]);
             item.value.TextWrapping(X::TextWrapping::Wrap);
@@ -98,7 +91,6 @@
             item.style=SettingsStyle(styles[i]);
             item.plot.SizeChanged([this,alive,i](auto&&,auto&&){if(alive.lock())DrawPlot(i);});
             X::Automation::AutomationProperties::SetAccessibilityView(item.plot,X::Automation::Peers::AccessibilityView::Raw);
-            item.tip=C::ToolTip();C::ToolTipService::SetToolTip(box,item.tip);
             box.Children().Append(item.plot);fluent::Put(strip,box,i*2,0);
         }
         page.Children().Append(strip);

@@ -54,13 +54,13 @@
         // page and card padding, actual 96-DPI Body/Caption line boxes. Non-default
         // scaling, small widths and unfamiliar chrome take the native measurement path.
         constexpr int overview=16+28+4+36+16,groups=4*54+3+2;
-        constexpr int inset=16+18, alertHeader=1+50, collapsedAbout=8+2+48;
+        constexpr int inset=16+18, collapsedCard=DisclosureGap+2+DisclosureHeight;
         RECT shell{0,0,0,0};
         if(!AdjustWindowRectExForDpi(&shell,WS_OVERLAPPEDWINDOW,FALSE,0,dpi)){warmGeometry_={};return;}
         const int wc=shell.right-shell.left,hc=shell.bottom-shell.top;
-        const auto area=mi.rcWork;const int pad=MulDiv(8,dpi,96),desiredWidth=MulDiv(552,dpi,96)+wc;
-        const int w=(std::min)(desiredWidth,int(area.right-area.left)-2*pad);
-        const int h=(std::min)(MulDiv(overview+groups+inset+alertHeader+collapsedAbout,dpi,96)+hc,int(area.bottom-area.top)-2*pad);
+        const auto area=mi.rcWork;const int pad=MulDiv(8,dpi,96),desiredWidth=MulDiv(popup_minimum::SettingsWidth,dpi,96)+wc;
+        const int w=popup_minimum::SettingsFrameWidth(dpi,wc,area.right-area.left);
+        const int h=(std::min)(MulDiv(overview+groups+inset+2*collapsedCard,dpi,96)+hc,int(area.bottom-area.top)-2*pad);
         const int x=area.left+(area.right-area.left-w)/2, y=area.top+(area.bottom-area.top-h)/2;
         // Pixel-rounded line boxes can differ at fractional scale; only an integer multiple
         // of 96 with normal system text is sufficiently predictable without a measured cache.
@@ -165,28 +165,66 @@
         if(drawn){image.Invalidate();logo.Source(image);}
     }
 #include "settings_update.inc"
-    static C::Expander SettingsDisclosure(){
-        auto expander=X::Markup::XamlReader::Load(LR"xml(<Expander xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-          xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Background="Transparent" BorderThickness="0">
-          <Expander.Resources>
-            <SolidColorBrush x:Key="ExpanderHeaderBackground" Color="Transparent"/>
-            <SolidColorBrush x:Key="ExpanderHeaderBorderBrush" Color="Transparent"/>
-            <SolidColorBrush x:Key="ExpanderContentBackground" Color="Transparent"/>
-            <SolidColorBrush x:Key="ExpanderContentBorderBrush" Color="Transparent"/>
-          </Expander.Resources>
-        </Expander>)xml").as<C::Expander>();
-        expander.Padding({0,0,0,0});
-        expander.CornerRadius(SettingsCorners);
-        expander.HorizontalAlignment(X::HorizontalAlignment::Stretch);
-        expander.HorizontalContentAlignment(X::HorizontalAlignment::Stretch);
-        return expander;
+    void AddDisclosure(Disclosure& view,C::StackPanel const& card,C::Grid const& labels,
+                       C::StackPanel const& body,const wchar_t* id,const wchar_t* title,
+                       std::function<void()> prepare){
+        view.header=C::Grid{};
+        auto const& header=view.header;
+        header.MinHeight(DisclosureHeight);
+        SettingsId(header,id);
+        fluent::Column(header,1,X::GridUnitType::Star);fluent::Column(header,1,X::GridUnitType::Auto);
+        // Keep the whole label clickable without any card-sized hover state.
+        labels.Background(M::SolidColorBrush(Color{0,0,0,0}));
+        labels.Padding({14,0,10,0});
+        fluent::Put(header,labels,0,0);
+        C::FontIcon chevron;
+        chevron.FontFamily(X::Media::FontFamily(L"Segoe Fluent Icons"));
+        chevron.Glyph(L"\uE70D");chevron.FontSize(12);
+        view.turn=M::RotateTransform{};
+        chevron.RenderTransformOrigin({.5f,.5f});chevron.RenderTransform(view.turn);
+        view.arrow=C::Button{};
+        auto const& arrow=view.arrow;
+        auto resources=X::Application::Current().Resources();
+        const auto key=box_value(L"SubtleButtonStyle");
+        if(resources.HasKey(key))arrow.Style(resources.Lookup(key).as<X::Style>());
+        else{
+            arrow.Background(M::SolidColorBrush(Color{0,0,0,0}));
+            arrow.BorderThickness({0,0,0,0});
+        }
+        arrow.Content(chevron);arrow.Padding({0,0,0,0});arrow.Margin({0,0,8,0});
+        arrow.Width(32);arrow.Height(32);arrow.MinWidth(0);arrow.MinHeight(0);
+        arrow.VerticalAlignment(X::VerticalAlignment::Center);
+        SettingsId(arrow,std::wstring(id)+L"Arrow");
+        SetName(arrow,L"展开"+std::wstring(title));
+        fluent::Put(header,arrow,1,0);
+        view.drawer=C::Canvas{};view.clip=M::RectangleGeometry{};
+        view.body=body;view.drawer.Height(0);view.drawer.Clip(view.clip);
+        view.drawer.Visibility(X::Visibility::Collapsed);
+        view.drawer.Children().Append(body);
+        card.Children().Append(header);card.Children().Append(view.drawer);
+        const std::weak_ptr<int> guard=popupLife_[0].events;
+        auto* owner=&view;
+        view.changed=[this,owner,guard,title,prepare=std::move(prepare)](bool open){
+            if(!guard.lock())return;
+            SetName(owner->arrow,std::wstring(open?L"收起":L"展开")+title);
+            if(open)prepare();
+            SettingsContentChanged();
+        };
+        arrow.Click([guard,owner](auto&&,auto&&){
+            if(guard.lock())owner->IsExpanded(!owner->IsExpanded());
+        });
+        labels.Tapped([guard,owner](auto&&,auto const& args){
+            if(guard.lock()){args.Handled(true);owner->IsExpanded(!owner->IsExpanded());}
+        });
+        auto reflow=[this,owner,guard](auto&&,auto&&){
+            if(guard.lock()&&owner->IsExpanded())QueueSettingsFit();
+        };
+        header.SizeChanged(reflow);
+        body.SizeChanged(reflow);
     }
-    void AddSettingsDetails(C::StackPanel const& page,C::StackPanel const& stack){
-        auto rule=SettingsRule();rule.Height(1);rule.Margin({46,0,14,0});stack.Children().Append(rule);
-        thermalExpander_=SettingsDisclosure();
-        thermalExpander_.IsExpanded(false);thermalExpander_.MinHeight(50);
-        SettingsId(thermalExpander_,L"ThermalCard");SetName(thermalExpander_,L"温度异常记录");
-        C::Grid heading;heading.Margin({-2,0,8,0});heading.ColumnSpacing(12);
+    void AddSettingsDetails(){
+        auto thermalSurface=SettingsCard(L"ThermalSurface",DisclosureGap);
+        C::Grid heading;heading.ColumnSpacing(12);
         fluent::Column(heading,20);fluent::Column(heading,1,X::GridUnitType::Star);
         fluent::Column(heading,1,X::GridUnitType::Auto);
         fluent::Put(heading,SettingsIcon(SettingGlyph::Thermometer),0,0);
@@ -194,7 +232,6 @@
         title.VerticalAlignment(X::VerticalAlignment::Center);fluent::Put(heading,title,1,0);
         thermalStatus_=DetailText(L"",L"SettingsDetailSecondary");thermalStatus_.VerticalAlignment(X::VerticalAlignment::Center);
         SettingsId(thermalStatus_,L"ThermalStatus");fluent::Put(heading,thermalStatus_,2,0);
-        thermalExpander_.Header(heading);
         C::StackPanel history;
         thermalEmpty_=DetailText(L"最多保留最近 5 条高温或核心温差异常记录。",L"SettingsDetailSecondary");
         thermalEmpty_.Margin({16,4,16,12});thermalEmpty_.TextWrapping(X::TextWrapping::Wrap);
@@ -204,28 +241,17 @@
         fluent::Column(thermalTable_,1.65,X::GridUnitType::Star);fluent::Column(thermalTable_,1,X::GridUnitType::Star);
         fluent::Column(thermalTable_,1,X::GridUnitType::Star);fluent::Column(thermalTable_,1,X::GridUnitType::Auto);
         history.Children().Append(thermalTable_);
-        thermalExpander_.Content(history);stack.Children().Append(thermalExpander_);
-        std::weak_ptr<int> guard=popupLife_[0].events;
-        thermalExpander_.RegisterPropertyChangedCallback(C::Expander::IsExpandedProperty(),
-            [this,guard](auto&&,auto&&){if(guard.lock()){
-                thermalClosing_=!thermalExpander_.IsExpanded();
-                if(!thermalClosing_)RefreshThermalRows(true);
-                SettingsContentChanged();
-            }});
-        thermalExpander_.Collapsed([this,guard](auto&&,auto&&){
-            if(guard.lock()){thermalClosing_=false;QueueSettingsFit();}
-        });
+        AddDisclosure(thermalExpander_,thermalSurface,heading,history,L"ThermalCard",L"温度异常记录",
+                      [this]{RefreshThermalRows(true);});
         RefreshThermalRows();
 
-        auto about=SettingsDisclosure();
-        settingsAbout_=about;settingsAboutLabel_=DetailText(L"关于软件");
-        auto aboutSurface=SettingsCard(L"AboutCard",8);
-        C::Grid header;header.ColumnSpacing(12);header.Margin({-2,0,8,0});
+        settingsAboutLabel_=DetailText(L"关于软件");
+        auto aboutSurface=SettingsCard(L"AboutCard",DisclosureGap);
+        C::Grid header;header.ColumnSpacing(12);
         fluent::Column(header,20);fluent::Column(header,1,X::GridUnitType::Star);
         fluent::Put(header,SettingsIcon(SettingGlyph::Info),0,0);
         settingsAboutLabel_.VerticalAlignment(X::VerticalAlignment::Center);settingsAboutLabel_.TextWrapping(X::TextWrapping::Wrap);
         fluent::Put(header,settingsAboutLabel_,1,0);
-        about.Header(header);SetName(about,L"关于软件");SettingsId(about,L"AboutSoftware");
         // Share the icon's bounds across the title, caption and progress track.
         // Keep the bottom inset outside this row, independent of update state.
         constexpr double iconSize=44;
@@ -256,45 +282,42 @@
         auto separator=SettingsRule();separator.Height(1);separator.Margin({14,0,14,0});
         body.Children().Append(separator);
         body.Children().Append(meta);
-        about.Content(body);aboutSurface.Children().Append(about);
-        std::weak_ptr<int> alive=popupLife_[0].events;
-        // Native Collapsed fires after its clip animation; observe the state change as
-        // well, so the host shrinks in parallel instead of leaving a blank pause.
-        about.RegisterPropertyChangedCallback(C::Expander::IsExpandedProperty(),
-            [this,alive](auto&&,auto&&){if(alive.lock()){
-                settingsAboutClosing_=!settingsAbout_.IsExpanded();SettingsContentChanged();
-            }});
-        about.Expanding([this,alive,logo](auto&&,auto&&){
-            if(!alive.lock())return;
-            try{LoadAboutLogo(logo);}catch(const winrt::hresult_error&){++errors_;}
-            QueueSettingsFit();
-        });
-        about.Collapsed([this,alive](auto&&,auto&&){if(alive.lock()){settingsAboutClosing_=false;QueueSettingsFit();}});
+        AddDisclosure(settingsAbout_,aboutSurface,header,body,L"AboutSoftware",L"关于软件",
+                      [this,logo]{try{LoadAboutLogo(logo);}catch(const winrt::hresult_error&){++errors_;}});
     }
-    bool MayFitSettings() const noexcept {return settingsNativeTracking_&&settingsGeometry_.Automatic();}
+    bool MayFitSettings() const noexcept {return settingsGeometry_.Automatic();}
     void SettingsContentChanged(){
-        settingsGeometry_.ContentChanged();QueueSettingsFit();
+        settingsGeometry_.ContentChanged();QueueSettingsFit(true);
     }
     static LRESULT CALLBACK SettingsWndProc(HWND hwnd,UINT message,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR ref) noexcept {
         auto self=reinterpret_cast<Desktop*>(ref);
         if(self&&self->popupLife_[0].hwnd==hwnd){
             try {
-                if(message==WM_SIZE)self->OverviewWindowSize(w);
+                if(message==WM_SIZE){
+                    self->OverviewWindowSize(w);
+                    if(w==SIZE_RESTORED&&!self->settingsResizeTimer_)self->QueueSettingsFit();
+                }
                 if(message==WM_ENTERSIZEMOVE||message==WM_SIZING||message==WM_MOVING){
                     // Stop queued and active app geometry *before* Windows applies a drag.
                     // Keep DefSubclassProc in charge of all pointer-driven rectangles.
                     const bool took=self->settingsGeometry_.Enter();
-                    if(message==WM_SIZING)self->settingsGeometry_.Size();
-                    if(message==WM_MOVING)self->settingsGeometry_.Move();
+                    if(message==WM_SIZING)self->settingsGeometry_.Size(w!=WMSZ_LEFT&&w!=WMSZ_RIGHT);
                     if(took){
-                        self->StopSettingsMotion();self->settingsFitQueued_=false;
+                        if(self->settingsResizeTimer_){
+                            self->StopSettingsMotion();
+                            self->thermalExpander_.Apply(1.);self->settingsAbout_.Apply(1.);
+                        }
+                        self->settingsAnchorY_.reset();self->settingsFitQueued_=false;
                         if(self->settingsScroll_)self->settingsScroll_.VerticalScrollBarVisibility(C::ScrollBarVisibility::Auto);
                         self->Trace("settings geometry: native enter\n");
                     }
                     if(self->qa_&&message==WM_SIZING)self->Trace("settings geometry: native size\n");
                     if(self->qa_&&message==WM_MOVING)self->Trace("settings geometry: native move\n");
                 }else if(message==WM_EXITSIZEMOVE){
-                    self->settingsGeometry_.Exit(); // do not call Fit on release
+                    RECT client{};GetClientRect(hwnd,&client);
+                    const auto dpi=GetDpiForWindow(hwnd);
+                    self->settingsGeometry_.Exit(double(client.bottom)*96./(dpi?dpi:96));
+                    self->QueueSettingsFit();
                     self->Trace("settings geometry: native exit\n");
                 }
             }catch(...){++self->errors_;}
@@ -302,7 +325,10 @@
         if(message==WM_NCDESTROY)RemoveWindowSubclass(hwnd,SettingsWndProc,id);
         return DefSubclassProc(hwnd,message,w,l);
     }
-    void QueueSettingsFit(){
+    void QueueSettingsFit(bool contentChanged=false){
+        // Geometry notifications produced by our own timer do not change the
+        // destination. Real content changes can still retarget a running fold.
+        if(settingsResizeTimer_&&!contentChanged)return;
         if(!MayFitSettings()||settingsPreparing_||settingsFitQueued_||!settings_||!settingsPage_||popupLife_[0].closed)return;
         settingsFitQueued_=true;std::weak_ptr<int> guard=popupLife_[0].events;
         const auto epoch=settingsGeometry_.Epoch();
@@ -320,8 +346,6 @@
         if(!fast)settingsAboutLabel_.Measure({any,any});
         const double glyph=fast?20.0:(std::max)(double(settingsAboutLabel_.DesiredSize().Height),20.0);
         for(auto& c:settingsInputs_)c.MaxHeight((std::max)(42.0,glyph+16.0));
-        if(!thermalExpander_.IsExpanded())thermalExpander_.MaxHeight((std::max)(50.0,glyph+20.0));
-        if(!settingsAbout_.IsExpanded())settingsAbout_.MaxHeight((std::max)(48.0,glyph+20.0));
     }
     void StopSettingsMotion() noexcept {
         if(settingsResizeTimer_){try{settingsResizeTimer_.Stop();}catch(...){}settingsResizeTimer_=nullptr;}
@@ -332,30 +356,45 @@
         if(r.bottom-r.top==height&&r.top==y)return;
         SetWindowPos(hwnd,nullptr,r.left,y,r.right-r.left,height,SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER);
     }
-    void AnimateSettingsHeight(HWND hwnd,int height,int y){
+    void ApplySettingsFrame(HWND hwnd,double progress){
+        // Apply the reveal and the frame together, even if an oversized
+        // user window or the monitor limit makes the HWND height constant.
+        thermalExpander_.Apply(progress);
+        settingsAbout_.Apply(progress);
+        if(IsZoomed(hwnd)||IsIconic(hwnd))return;
+        const int h=int(std::lround(settingsStartHeight_+progress*(settingsGoalHeight_-settingsStartHeight_)));
+        const int y=int(std::lround(settingsStartY_+progress*(settingsGoalY_-settingsStartY_)));
+        ApplySettingsHeight(hwnd,h,y);
+    }
+    void AnimateSettingsHeight(HWND hwnd,int height,int y,bool retarget){
         if(!MayFitSettings())return;
         RECT r{};if(!GetWindowRect(hwnd,&r))return;
-        if(settingsResizeTimer_&&height==settingsGoalHeight_&&y==settingsGoalY_)return;
-        if(r.bottom-r.top==height&&r.top==y){StopSettingsMotion();return;}
+        if(settingsResizeTimer_&&!retarget&&height==settingsGoalHeight_&&y==settingsGoalY_)return;
+        const bool drawers=thermalExpander_.shown!=thermalExpander_.goal||settingsAbout_.shown!=settingsAbout_.goal;
         settingsStartHeight_=r.bottom-r.top;settingsStartY_=r.top;
-        settingsGoalHeight_=height;settingsGoalY_=y;settingsResizeStart_=Clock::now();
-        if(!SystemAnimations()||std::abs(settingsStartHeight_-height)<4){StopSettingsMotion();ApplySettingsHeight(hwnd,height,y);return;}
-        if(settingsResizeTimer_)return; // New content: continue from actual position; do not stack animations.
+        settingsGoalHeight_=height;settingsGoalY_=y;
+        thermalExpander_.Start();settingsAbout_.Start();
+        if(!drawers&&settingsStartHeight_==height&&settingsStartY_==y){
+            StopSettingsMotion();
+            if(retarget)ApplySettingsFrame(hwnd,1.);
+            return;
+        }
+        if(!SystemAnimations()||(!drawers&&std::abs(settingsStartHeight_-height)<4)){
+            StopSettingsMotion();ApplySettingsFrame(hwnd,1.);return;
+        }
+        settingsResizeStart_=Clock::now();
+        if(settingsResizeTimer_)return; // Reverse in place, using the actual current heights.
         settingsResizeTimer_=settings_.DispatcherQueue().CreateTimer();
         settingsResizeTimer_.Interval(std::chrono::milliseconds(12));
         settingsResizeTimer_.IsRepeating(true);
         std::weak_ptr<int> guard=popupLife_[0].events;
         const auto epoch=settingsGeometry_.Epoch();
-        settingsResizeTimer_.Tick([this,guard,hwnd,epoch](auto&&,auto&&){
-            if(!guard.lock()||epoch!=settingsGeometry_.Epoch()||!MayFitSettings())return;
-            if(IsZoomed(hwnd)||IsIconic(hwnd)){StopSettingsMotion();return;}
+        settingsResizeTimer_.Tick([this,guard,hwnd,epoch](auto const& timer,auto&&){
+            if(!guard.lock()||timer!=settingsResizeTimer_||epoch!=settingsGeometry_.Epoch()||!MayFitSettings())return;
             const double elapsed=std::chrono::duration<double,std::milli>(Clock::now()-settingsResizeStart_).count();
-            const double t=(std::clamp)(elapsed/152.0,0.0,1.0);
-            const double u=t*t*(3.0-2.0*t); // smooth, monotone, no overshoot; only the outer height moves
-            const auto h=int(std::lround(settingsStartHeight_+u*(settingsGoalHeight_-settingsStartHeight_)));
-            const auto y=int(std::lround(settingsStartY_+u*(settingsGoalY_-settingsStartY_)));
-            ApplySettingsHeight(hwnd,h,y);
-            if(t>=1.0)StopSettingsMotion();
+            const double t=IsIconic(hwnd)?1.:(std::clamp)(elapsed/190.0,0.,1.);
+            ApplySettingsFrame(hwnd,t*t*(3.-2.*t));
+            if(t>=1.){StopSettingsMotion();QueueSettingsFit();}
         });
         settingsResizeTimer_.Start();
     }
@@ -363,49 +402,44 @@
         if((!opening&&!MayFitSettings())||!settings_||!settingsPage_||popupLife_[0].closed)return;
         HWND hwnd=HostWindow(settings_);
         RECT outer{},client{};MONITORINFO mi{};mi.cbSize=sizeof(mi);
-        if(!hwnd||IsZoomed(hwnd)||IsIconic(hwnd)||!GetWindowRect(hwnd,&outer)||!GetClientRect(hwnd,&client)||
+        if(!hwnd||IsIconic(hwnd)||!GetWindowRect(hwnd,&outer)||!GetClientRect(hwnd,&client)||
            !GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&mi))return;
         UINT dpi=GetDpiForWindow(hwnd);if(!dpi)dpi=96;
         const float scale=float(dpi)/96.f;
-        const int pad=MulDiv(8,dpi,96);
         const auto area=mi.rcWork;
-        const int wChrome=int(outer.right-outer.left)-int(client.right-client.left);
-        const int hChrome=int(outer.bottom-outer.top)-int(client.bottom-client.top);
-        int width=outer.right-outer.left; // Once shown, preserve even a user's deliberately narrow width.
-        if(opening){
-            constexpr float any=std::numeric_limits<float>::infinity();
-            settingsPage_.Measure({552.f,any});
-            const float preferred=(std::max)(552.f,settingsPage_.DesiredSize().Width); // minimum comfy client; longer text may grow it
-            if(std::isfinite(preferred))width=(std::min)(int(area.right-area.left)-2*pad,int(std::ceil(preferred*scale))+wChrome);
-        }
-        const float bodyWidth=float(width-wChrome)/scale;
-        if(bodyWidth<=0)return;
+        const int wChrome=int(outer.right-outer.left-client.right);
+        const int hChrome=int(outer.bottom-outer.top-client.bottom);
+        const int areaW=area.right-area.left,areaH=area.bottom-area.top;
+        const int width=opening?popup_minimum::SettingsFrameWidth(dpi,wChrome,areaW):
+                                 int(outer.right-outer.left);
+        const float bodyWidth=(std::max)(float(popup_minimum::SettingsWidth),float(width-wChrome)/scale);
+        bool changed=thermalExpander_.Measure();
+        changed=settingsAbout_.Measure()||changed;
         settingsPage_.Measure({bodyWidth,std::numeric_limits<float>::infinity()});
-        double needed=settingsPage_.DesiredSize().Height;if(!std::isfinite(needed)||needed<=0)return;
-        const double aboutSize=settingsAbout_.DesiredSize().Height;
-        if(!settingsAbout_.IsExpanded()&&!settingsAboutClosing_)settingsHeaderHeight_=aboutSize;
-        else if(!settingsAbout_.IsExpanded()&&settingsAboutClosing_&&aboutSize>settingsHeaderHeight_)
-            needed-=aboutSize-settingsHeaderHeight_; // the still-animating content is not in the closed target
-        const bool userPlaced=!opening&&settingsGeometry_.Placed();
-        const int limit=userPlaced?int(area.bottom)-pad-int(outer.top):int(area.bottom-area.top)-2*pad;
-        // Let a later fold use the remaining space, not relocate an intentionally moved HWND.
-        if(userPlaced&&limit<hChrome+MulDiv(144,dpi,96)){
-            if(settingsScroll_)settingsScroll_.VerticalScrollBarVisibility(C::ScrollBarVisibility::Auto);
-            return;
-        }
-        const int available=(std::max)(1,limit);
-        const int natural=int(std::ceil(needed*scale))+hChrome;
-        const int target=(std::min)(available,natural);
-        // An expanding native card temporarily exceeds the intermediate host height.
-        // Only show the scroll thumb when the final content actually exceeds the work area.
-        const auto bar=!settingsNativeTracking_||natural>available?C::ScrollBarVisibility::Auto:C::ScrollBarVisibility::Hidden;
+        // DesiredSize includes only the visible part of each drawer. Substitute
+        // the targets once, instead of following an intermediate animated size.
+        const double needed=settingsPage_.DesiredSize().Height+
+            (thermalExpander_.goal-thermalExpander_.shown)+(settingsAbout_.goal-settingsAbout_.shown);
+        if(!std::isfinite(needed)||needed<=0||areaH<=0)return;
+        const int minimum=MulDiv(popup_minimum::SettingsHeight,dpi,96)+hChrome;
+        const int natural=(std::max)(minimum,int(std::ceil(needed*scale))+hChrome);
+        const int preferred=(std::max)(natural,int(std::lround(settingsGeometry_.HeightFloor()*scale))+hChrome);
+        const int target=(std::min)(areaH,preferred);
+        const int pad=(std::min)(MulDiv(8,dpi,96),(areaH-target)/2);
+        const bool overflow=IsZoomed(hwnd)?needed*scale>client.bottom:natural>areaH;
+        const auto bar=overflow?C::ScrollBarVisibility::Auto:C::ScrollBarVisibility::Hidden;
         if(settingsScroll_&&settingsScroll_.VerticalScrollBarVisibility()!=bar)
             settingsScroll_.VerticalScrollBarVisibility(bar);
-        const int unlockedTop=settingsResizeTimer_?settingsGoalY_:int(outer.top);
-        const int y=opening ? area.top+(area.bottom-area.top-target)/2 :
-            userPlaced?outer.top:(std::clamp)(unlockedTop,int(area.top)+pad,int(area.bottom)-pad-target);
+        // Keep a user-placed window anchored. If expansion moved it up to
+        // clear the taskbar, return toward that anchor on the way back down.
+        const bool expanded=thermalExpander_.IsExpanded()||settingsAbout_.IsExpanded();
+        if(!opening&&expanded&&!settingsAnchorY_)settingsAnchorY_=int(outer.top);
+        const int top=settingsAnchorY_.value_or(settingsResizeTimer_?settingsGoalY_:int(outer.top));
+        if(!expanded&&!settingsResizeTimer_&&outer.bottom-outer.top==target)settingsAnchorY_.reset();
+        const int y=opening?area.top+(areaH-target)/2:
+            (std::clamp)(top,int(area.top)+pad,int(area.bottom)-pad-target);
         if(opening){
-            SetWindowPos(hwnd,nullptr,area.left+(area.right-area.left-width)/2,y,width,target,
+            SetWindowPos(hwnd,nullptr,area.left+(areaW-width)/2,y,width,target,
                          SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER);
-        }else AnimateSettingsHeight(hwnd,target,y);
+        }else AnimateSettingsHeight(hwnd,target,y,changed);
     }

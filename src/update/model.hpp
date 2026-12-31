@@ -17,7 +17,7 @@ struct Version {
     unsigned major{},minor{},patch{};
     auto operator<=>(const Version&) const = default;
 };
-inline constexpr Version current{1,0,1};
+inline constexpr Version current{1,0,2};
 inline std::wstring versionText(Version v){
     return std::to_wstring(v.major)+L"."+std::to_wstring(v.minor)+L"."+std::to_wstring(v.patch);
 }

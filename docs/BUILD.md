@@ -1,6 +1,6 @@
 # 构建与测试
 
-MineTaskBar 1.0.1 的目标平台是 Windows x64。请在源码仓库根目录运行下列命令，这里应有 `build_windows.py`、`build.py`、`src/`、`resources/` 和 `tests/`。将日常使用的程序与构建目录分开，避免覆盖运行中的 EXE 和个人数据。
+MineTaskBar 1.0.2 的目标平台是 Windows x64。请在源码仓库根目录运行下列命令，这里应有 `build_windows.py`、`build.py`、`src/`、`resources/` 和 `tests/`。将日常使用的程序与构建目录分开，避免覆盖运行中的 EXE 和个人数据。
 
 ## Windows x64
 
@@ -32,7 +32,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath .\out\candidate\TaskbarMonitor.exe
 | `--name counters` | 读取 Windows 实际性能计数器，检查 CPU 数据源切换。 |
 | `--name preview` | `out/Build/preview/image.exe`，生成独立窗口预览程序。 |
 
-候选和发布目录均包含 `TaskbarMonitor.exe`、`SHA256SUMS.txt` 和 `SHA256SUMS-1.0.1.txt`。编译缓存、中间文件和测试程序放在仓库内的 `out/Build/`。换用其他工具链或构建选项可能改变文件大小和摘要。
+候选和发布目录均包含 `TaskbarMonitor.exe`、`SHA256SUMS.txt` 和 `SHA256SUMS-1.0.2.txt`。编译缓存、中间文件和测试程序放在仓库内的 `out/Build/`。换用其他工具链或构建选项可能改变文件大小和摘要。
 
 ## 验证
 
@@ -52,6 +52,8 @@ python -B -X utf8 .\build_windows.py --name test --live
 ```
 
 ### WinUI 隔离预览
+
+设置页检查覆盖 550 DIP 初始内容宽度、手动拉宽后自动调高、靠近工作区底边时向上展开、折叠卡片与窗口同步收起、折线图提示和按钮悬停区域。需要记录开合动画时，在启动预览前设置 `$env:MINE_CAPTURE_UPDATE = '1'`，预览会把窗口帧与时间戳写到 `out/Build/preview/`。
 
 ```powershell
 python -B -X utf8 .\build_windows.py --name preview
@@ -79,6 +81,6 @@ python3 -B tests/run.py
 
 ## 版本一致性
 
-当前源码版本为 `1.0.1`。[版本模型](../src/update/model.hpp)只包含主版本、次版本和修订号。[构建检查](../version_info.py)核对三段版本、资源脚本和应用清单。Windows 的数值文件版本和产品版本保留四个槽位，最后一项必须为零，程序界面、标签和更新比较均只使用前三项。
+当前源码版本为 `1.0.2`。[版本模型](../src/update/model.hpp)只包含主版本、次版本和修订号。[构建检查](../version_info.py)核对三段版本、资源脚本和应用清单。Windows 的数值文件版本和产品版本保留四个槽位，最后一项必须为零，程序界面、标签和更新比较均只使用前三项。
 
-隔离测试覆盖手动检查、下载、校验、重启交接、失败回退、超时及多次点击。温度测试还覆盖 85°C 颜色边界、异常合并、INI 重启恢复与文件占用。界面预览使用固定的本地状态和模拟数据，不会启动联网更新。
+隔离测试覆盖手动检查、下载、校验、重启交接、失败回退、超时及多次点击。温度测试还覆盖 85°C 颜色边界、异常合并、INI 重启恢复与文件占用。隔离预览使用本地数据，不会启动联网更新。README 中的界面图片来自运行中的软件，测试预览图只放在构建目录。
