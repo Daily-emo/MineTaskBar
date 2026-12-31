@@ -1,0 +1,6 @@
+* -text
+*.md text eol=lf
+*.py text eol=lf
+*.rc -text
+*.ico binary
+*.sys binary
